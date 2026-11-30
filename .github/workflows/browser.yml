@@ -47,10 +47,10 @@ jobs:
             for (const a of plan.actions) {
               n++;
               if (a.do === 'goto') { await page.goto(a.url, { waitUntil: 'domcontentloaded' }); }
-              else if (a.do === 'click') { if (SENS.test((a.text || '') + ' ' + (a.selector || '')) && a.confirm !== true) { stop('blocked', 'Clique sensível sem confirmação'); break; } await (a.selector ? page.locator(a.selector).first() : page.getByText(a.text).first()).click(); }
+              else if (a.do === 'click') { if (SENS.test((a.text || '') + ' ' + (a.selector || '')) && a.confirm !== true) { stop('blocked', 'Clique sensível sem confirmação'); break; } await (a.selector ? page.locator(a.selector).first() : page.locator('body').getByText(a.text).first()).click(); }
               else if (a.do === 'fill') { const el = page.locator(a.selector).first(); const t = await el.getAttribute('type'); const ac = (await el.getAttribute('autocomplete')) || ''; if (t === 'password' || /one-time|password/.test(ac)) { stop('blocked', 'Campo de senha/código: o bot não preenche'); break; } await el.fill(a.value); }
               else if (a.do === 'press') await page.keyboard.press(a.key);
-              else if (a.do === 'wait_text' || a.do === 'expect_text') await page.getByText(a.text).first().waitFor();
+              else if (a.do === 'wait_text' || a.do === 'expect_text') await page.locator('body').getByText(a.text).first().waitFor();
               else if (a.do === 'extract') out.extracts[a.as] = ((await page.locator(a.selector).first().innerText()) || '').slice(0, 1500);
               else if (a.do === 'screenshot') { const b = await page.screenshot({ type: 'jpeg', quality: 45 }); if (b.length < 150000 && out.shots.length < 3) { console.log('::UOB-SHOT::' + (a.name || 'tela' + n).replace(/[^\w-]/g, '') + '::' + b.toString('base64')); out.shots.push(1); } }
               out.steps.push(n + ' ' + a.do + ' ok');
