@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Approval, AuditEntry, AutonomyMode, Decision, Environment, Operation, OperationKind, PolicyRule, Provider, SystemState } from '@uob/contracts';
+import SupabaseAccounts from './SupabaseAccounts';
 import { AuditLog, consumeApproval, createApproval, evaluate, transitionState, validateCommand } from '@uob/security';
 
 /* Estado real desta sessão (sem dados fictícios). Persistência no Supabase entra na Fase 2b. */
@@ -17,7 +18,7 @@ const KINDS: OperationKind[] = ['read', 'branch.create', 'code.change', 'test.ru
 const STATE_COLOR: Record<SystemState, string> = { ACTIVE: 'text-acid', PAUSED: 'text-warn', DISABLED: 'text-alert', EMERGENCY_LOCKDOWN: 'text-alert' };
 const RISK_COLOR = { R1: 'text-acid border-acid/40', R2: 'text-neon border-neon/40', R3: 'text-warn border-warn/40', R4: 'text-alert border-alert/40' };
 
-type Tab = 'dash' | 'policy' | 'approvals' | 'lea' | 'audit' | 'sovereign';
+type Tab = 'dash' | 'supabase' | 'policy' | 'approvals' | 'lea' | 'audit' | 'sovereign';
 type Pending = { op: Operation; decision: Decision; approval?: Approval };
 
 export default function App() {
@@ -32,7 +33,7 @@ export default function App() {
   const [log, setLog] = useState<AuditEntry[]>([]);
   const record = async (actor: string, action: string, resource: string, result: AuditEntry['result']) => { await audit.append({ actor, action, resource, result }); setLog([...audit.entries]); };
 
-  const nav: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['policy', 'Motor de Políticas', '⌬'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '⏻']];
+  const nav: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['supabase', 'Contas Supabase', '⬡'], ['policy', 'Motor de Políticas', '⌬'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '⏻']];
 
   return (
     <div className="min-h-screen grid-bg scan flex">
@@ -69,6 +70,7 @@ export default function App() {
         </header>
 
         {tab === 'dash' && <Dashboard state={state} pending={pending.length} log={log.length} />}
+        {tab === 'supabase' && <SupabaseAccounts />}
         {tab === 'policy' && <PolicyLab mode={mode} rules={rules} state={state} onSubmit={async (op, d) => {
           await record(AGENT.id, `evaluate:${op.kind}`, op.resource, d.outcome === 'deny' ? 'denied' : 'ok');
           if (d.outcome === 'require_approval') { setPending((p) => [{ op, decision: d }, ...p]); }
@@ -108,7 +110,7 @@ function Card({ title, children, className = '' }: { title?: string; children: R
 
 function Dashboard({ state, pending, log }: { state: SystemState; pending: number; log: number }) {
   const done = PHASES.filter((p) => p[2] === 'done').length;
-  const conns: [string, string][] = [['GitHub', 'Fase 3'], ['Supabase', 'Fase 4'], ['Cloudflare', 'Fase 5'], ['LEA · PowerShell', 'Fase 7'], ['Claude API', 'Fase 8']];
+  const conns: [string, string][] = [['GitHub', 'Fase 3'], ['Supabase (multi-conta)', 'ver aba Contas'], ['Cloudflare', 'Fase 5'], ['LEA · PowerShell', 'Fase 7'], ['Claude API', 'Fase 8']];
   return (
     <div className="grid gap-5 lg:grid-cols-3">
       {[['ESTADO', state, STATE_COLOR[state]], ['APROVAÇÕES', String(pending), 'text-warn'], ['EVENTOS AUDITADOS', String(log), 'text-plasma']].map(([k, v, c]) => (

@@ -5,5 +5,5 @@
     "jsx": "react-jsx", "lib": ["ES2022", "DOM"], "types": [],
     "isolatedModules": true, "esModuleInterop": true
   },
-  "include": ["packages/*/src", "packages/*/test", "apps/api/src", "apps/web/src"]
+  "include": ["apps/api/src", "packages/*/src", "packages/*/test", "apps/api/src", "apps/web/src"]
 }

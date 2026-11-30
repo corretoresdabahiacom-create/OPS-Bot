@@ -176,3 +176,27 @@ export function validateCommand(c: CommandRequest): { ok: boolean; reasons: stri
     reasons.push('Diretório fora do escopo autorizado.');
   return { ok: reasons.length === 0, reasons };
 }
+
+/* ───────── Cofre: AES-256-GCM (chave mestra só no backend) ───────── */
+const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function vaultKey(masterB64: string): Promise<CryptoKey> {
+  const raw = unb64(masterB64);
+  if (raw.length !== 32) throw new Error('VAULT_KEY deve ter 32 bytes (base64).');
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+export async function seal(plain: string, masterB64: string, aad: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(aad) }, await vaultKey(masterB64), new TextEncoder().encode(plain));
+  return `${b64(iv)}.${b64(new Uint8Array(ct))}`;
+}
+export async function unseal(sealed: string, masterB64: string, aad: string): Promise<string> {
+  const [iv, ct] = sealed.split('.');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv!), additionalData: new TextEncoder().encode(aad) }, await vaultKey(masterB64), unb64(ct!));
+  return new TextDecoder().decode(pt);
+}
+export function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}

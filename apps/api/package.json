@@ -1,1 +1,1 @@
-{"name":"@uob/api","version":"0.1.0","type":"module","private":true,"scripts":{"dev":"npx wrangler dev","deploy":"echo 'Deploy exige aprovação R3 (ver DEPLOYMENT.md)' && exit 1"},"dependencies":{"@uob/contracts":"^0.1.0","@uob/security":"^0.1.0"}}
+{"name":"@uob/api","version":"0.1.0","type":"module","private":true,"scripts":{"dev":"npx wrangler dev","deploy":"echo 'Deploy exige aprovação R3 (ver DEPLOYMENT.md)' && exit 1"},"dependencies":{"@uob/connectors":"^0.1.0","@uob/contracts":"^0.1.0","@uob/security":"^0.1.0"}}

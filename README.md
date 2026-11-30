@@ -15,10 +15,18 @@ docs/               Constituição (+ hash), status, arquitetura, segurança
 ## Rodar (Windows/PowerShell)
 ```powershell
 npm install
-npm test          # 28 testes de segurança
+npm test          # 35 testes
 npm run typecheck
 npm run dev       # painel em http://localhost:5173
 cd apps/api; npx wrangler dev   # API local
 ```
 
 Hash da Constituição v1: `fc2f294502cdef457a9717e362c05c9d39fe70b05c80c9d4c0f6205a974ab985` — configure como secret `CONSTITUTION_HASH` no Worker.
+
+## API local (cofre Supabase)
+```powershell
+cd apps/api
+copy .dev.vars.example .dev.vars   # preencha VAULT_KEY e OWNER_DEV_TOKEN
+npx wrangler dev                   # http://localhost:8787
+```
+Depois: painel → **Contas Supabase** → cole o OWNER_DEV_TOKEN → adicione cada conta. Veja docs/CONNECTORS.md.

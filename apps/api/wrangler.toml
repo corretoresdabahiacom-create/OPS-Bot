@@ -1,6 +1,17 @@
 name = "uob-api"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
-# Secrets (via `wrangler secret put`, nunca no repo): SUPABASE_URL, SUPABASE_SECRET_KEY, CONSTITUTION_HASH
+
 [vars]
 ENVIRONMENT = "development"
+
+# Cofre: metadados + tokens cifrados (AES-256-GCM). Crie com: npx wrangler kv namespace create VAULT
+[[kv_namespaces]]
+binding = "VAULT"
+id = "SUBSTITUA_PELO_ID_GERADO"
+
+# Secrets (nunca no repositório):
+#   npx wrangler secret put VAULT_KEY         -> 32 bytes base64
+#   npx wrangler secret put OWNER_DEV_TOKEN   -> chave provisória do proprietário
+#   npx wrangler secret put CONSTITUTION_HASH
+# Local: crie apps/api/.dev.vars com essas três variáveis.

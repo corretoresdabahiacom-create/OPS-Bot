@@ -70,3 +70,17 @@ export interface AuditEntry {
 export type TaskStatus =
   | 'awaiting_analysis' | 'planning' | 'awaiting_approval' | 'running'
   | 'testing' | 'fixing' | 'done' | 'failed' | 'intervention_required';
+
+/* ───────── Supabase multi-conta ───────── */
+export interface SupabaseAccount {
+  id: string;
+  label: string;              // ex.: "Conta pessoal", "Conta cliente X"
+  authMethod: 'pat' | 'oauth';
+  projectLimit: number;       // definido pelo usuário conforme o plano da conta
+  projectCount: number;       // contado pela Management API
+  organizations: string[];
+  status: 'active' | 'invalid' | 'revoked';
+  lastCheckedAt: number;
+}
+export interface SupabaseProjectInfo { ref: string; name: string; region: string; status: string; organizationId: string }
+export interface ProjectBinding { projectId: string; accountId: string; projectRef: string; boundAt: number }
