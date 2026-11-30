@@ -5,3 +5,5 @@ dist
 !.env.example
 .wrangler
 .dev.vars
+.ultima-atualizacao
+iniciar.bat.new
