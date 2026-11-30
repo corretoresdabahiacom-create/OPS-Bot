@@ -15,13 +15,15 @@ const TOK_A = 'sbp_' + 'a'.repeat(40), TOK_B = 'sbp_' + 'b'.repeat(40);
 const jwt = (aal: string) => `h.${btoa(JSON.stringify({ aal })).replace(/=+$/, '')}.s`;
 const OWNER = jwt('aal2'), OWNER_AAL1 = jwt('aal1'), STRANGER = jwt('aal2') + 'x';
 const REF = 'a'.repeat(20);
+const AUDITS: { p_action: string; p_resource: string; p_result: string; p_org: string }[] = [];
 const GHKEY = nacl.box.keyPair(); const PUTS: string[] = []; const AUTHPATCH: { site_url: string; uri_allow_list: string }[] = [];
 // Supabase (Auth + REST + Management API) falso: cada token enxerga só os próprios projetos.
 const fakeSupabase: typeof fetch = async (input, init) => {
   const url = String(input);
   const auth = new Headers(init?.headers).get('authorization');
   if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}', { status: auth === `Bearer ${STRANGER}` ? 401 : 200 });
-  if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify(auth === `Bearer ${OWNER}` || auth === `Bearer ${OWNER_AAL1}` ? [{ role: 'owner' }] : []));
+  if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify(auth === `Bearer ${OWNER}` || auth === `Bearer ${OWNER_AAL1}` ? [{ role: 'owner', org_id: 'org1' }] : []));
+  if (url.includes('/rpc/audit_append')) { AUDITS.push(JSON.parse(String(init?.body))); return new Response('1'); }
   if (url.includes('/database/query')) return new Response(JSON.stringify([]));
   if (url.includes('/user/repos')) return new Response(JSON.stringify([{ full_name: 'dono/repo', permissions: { push: true } }, { full_name: 'dono/outro', permissions: { push: false } }]));
   if (url.includes('/actions/secrets/public-key')) return new Response(JSON.stringify({ key: btoa(String.fromCharCode(...GHKEY.publicKey)), key_id: 'k1' }));
@@ -151,6 +153,17 @@ describe('Supabase multi-conta', () => {
     expect((await call(e, '/api/publish/start', 'POST', { githubId: g2.id, repo: '../x', cloudflareId: c1.id })).status).toBe(400);
     expect((await call(e, '/api/publish/start', 'POST', { githubId: g2.id, repo: 'dono/repo', cloudflareId: c1.id, cloudflareAccountId: 'acc1' })).status).toBe(200);
     expect((await call(e, '/api/publish/start', 'POST', { githubId: 'inexistente', repo: 'dono/repo' })).status).toBe(409);
+  });
+
+  it('audita no banco ações sensíveis e falhas, sem vazar token', async () => {
+    const e = env(); AUDITS.length = 0;
+    await call(e, '/api/supabase/accounts', 'POST', { label: 'P', token: TOK_A, projectLimit: 2 });
+    await call(e, '/api/connections/github', 'POST', { token: 'curto' }); // falha
+    await call(e, '/api/supabase/accounts'); // leitura não audita
+    expect(AUDITS.map((a) => a.p_action)).toEqual(['supabase.account.add', 'api.falha:POST /api/connections/github']);
+    expect(AUDITS.every((a) => a.p_org === 'org1')).toBe(true);
+    expect(JSON.stringify(AUDITS)).not.toContain('sbp_');
+    expect(AUDITS[1]!.p_result).toBe('error');
   });
 
   it('sugere a conta com vaga', () => {

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Approval, AuditEntry, AutonomyMode, Decision, Environment, Operation, OperationKind, PolicyRule, Provider, SystemState } from '@uob/contracts';
 import Wizard from './Wizard';
 import SupabaseAccounts from './SupabaseAccounts';
@@ -9,6 +9,7 @@ import { AuditLog, consumeApproval, createApproval, evaluate, transitionState, v
 const OWNER = { id: 'owner-local', kind: 'owner' as const, strongAuth: true };
 const AGENT = { id: 'orchestrator', kind: 'agent' as const };
 const audit = new AuditLog();
+interface DbAudit { seq: number; at: string; actor: string; action: string; resource: string; result: string; hash: string }
 
 const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
   ['0', 'Auditoria e plano', 'done'], ['1', 'Fundação e infraestrutura', 'done'], ['2', 'Segurança, identidade, autorização', 'partial'],
@@ -33,7 +34,19 @@ export function Console({ orgId, userId, initialState, onSignOut }: { orgId: str
   ]);
   const [pending, setPending] = useState<Pending[]>([]);
   const [log, setLog] = useState<AuditEntry[]>([]);
-  const record = async (actor: string, action: string, resource: string, result: AuditEntry['result']) => { await audit.append({ actor, action, resource, result }); setLog([...audit.entries]); };
+  const [dbLog, setDbLog] = useState<DbAudit[]>([]);
+  const [dbErr, setDbErr] = useState('');
+  const loadDb = async () => {
+    const { data, error } = await sb.from('audit_log').select('seq,at,actor,action,resource,result,hash').eq('org_id', orgId).order('seq', { ascending: false }).limit(200);
+    if (error) setDbErr(error.message); else { setDbErr(''); setDbLog((data ?? []) as DbAudit[]); }
+  };
+  useEffect(() => { if (tab === 'audit') loadDb(); }, [tab]);
+  // Grava no log encadeado do banco (o hash e o ator são definidos pelo Postgres, não pelo navegador).
+  const record = async (actor: string, action: string, resource: string, result: AuditEntry['result']) => {
+    await audit.append({ actor, action, resource, result }); setLog([...audit.entries]);
+    const { error } = await sb.rpc('audit_append', { p_org: orgId, p_action: action, p_resource: resource, p_result: result, p_source: actor === AGENT.id ? 'agent-sim' : 'owner-ui' });
+    if (error) setDbErr(error.message);
+  };
 
   const nav: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['wizard', 'Assistente', '✦'], ['supabase', 'Contas Supabase', '⬡'], ['policy', 'Motor de Políticas', '⌬'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '⏻']];
 
@@ -86,7 +99,7 @@ export function Console({ orgId, userId, initialState, onSignOut }: { orgId: str
           setPending((p) => p.map((x, j) => (j === i ? { ...x, approval: a } : x)));
         }} onReject={async (i) => { const it = pending[i]!; await record(OWNER.id, `reject:${it.op.kind}`, it.op.resource, 'denied'); setPending((p) => p.filter((_, j) => j !== i)); }} />}
         {tab === 'lea' && <Lea onRun={(cmd, ok) => record(AGENT.id, `lea.validate:${cmd}`, 'local', ok ? 'ok' : 'denied')} />}
-        {tab === 'audit' && <Audit log={log} />}
+        {tab === 'audit' && <Audit log={log} dbLog={dbLog} dbErr={dbErr} orgId={orgId} reload={loadDb} />}
         {tab === 'sovereign' && <Sovereign state={state} onChange={async (next) => {
           const r = transitionState(state, next, OWNER);
           await record(OWNER.id, `state:${r.reason}`, 'system', r.ok ? 'ok' : 'denied');
@@ -241,20 +254,31 @@ function Lea({ onRun }: { onRun: (cmd: string, ok: boolean) => void }) {
   );
 }
 
-function Audit({ log }: { log: AuditEntry[] }) {
-  const [ok, setOk] = useState<boolean | null>(null);
+function Audit({ log, dbLog, dbErr, orgId, reload }: { log: AuditEntry[]; dbLog: DbAudit[]; dbErr: string; orgId: string; reload: () => void }) {
+  const [res, setRes] = useState<{ ok: boolean; total: number; broken: number | null } | null>(null);
+  const [err, setErr] = useState('');
+  const verify = async () => {
+    setErr(''); setRes(null);
+    const { data, error } = await sb.rpc('audit_verify', { p_org: orgId });
+    if (error) return setErr(error.message);
+    const r = (data as { ok: boolean; total: number; broken_seq: number | null }[])[0]!;
+    setRes({ ok: r.ok, total: Number(r.total), broken: r.broken_seq });
+  };
   return (
-    <Card title="TRILHA DE AUDITORIA · ENCADEADA POR SHA-256">
-      <div className="flex items-center gap-3 mb-4">
-        <button onClick={async () => setOk(await audit.verify())} className="px-4 py-2 rounded border border-neon/40 text-neon font-mono text-xs hover:bg-neon/10">Verificar integridade</button>
-        {ok !== null && <span className={`font-mono text-sm ${ok ? 'text-acid' : 'text-alert'}`}>{ok ? '✓ cadeia íntegra' : '✕ adulteração detectada'}</span>}
+    <Card title="TRILHA DE AUDITORIA · ENCADEADA E ASSINADA PELO BANCO">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <button onClick={verify} className="px-4 py-2 rounded border border-neon/40 text-neon font-mono text-xs hover:bg-neon/10">Verificar cadeia no banco</button>
+        <button onClick={reload} className="px-4 py-2 rounded border border-white/10 font-mono text-xs hover:border-neon/40">↻ Atualizar</button>
+        {res && <span className={`font-mono text-sm ${res.ok ? 'text-acid' : 'text-alert'}`}>{res.ok ? `✓ cadeia íntegra (${res.total} eventos)` : `✕ adulteração detectada no evento #${res.broken}`}</span>}
+        {err && <span className="font-mono text-sm text-alert">✕ {err}</span>}
       </div>
-      {!log.length ? <p className="text-slate-500 font-mono text-sm">Nenhum evento nesta sessão.</p> : (
+      {dbErr && <p className="font-mono text-xs text-amber-300 mb-3">⚠ Auditoria no banco indisponível: {dbErr}. Aplique a migration 0004 na aba Assistente (passo 2).</p>}
+      {!dbLog.length ? <p className="text-slate-500 font-mono text-sm">Nenhum evento gravado no banco ainda. {log.length > 0 && `(${log.length} nesta sessão, ainda não persistidos)`}</p> : (
         <div className="overflow-auto"><table className="w-full font-mono text-xs">
-          <thead className="text-slate-500 text-left"><tr><th className="py-2">#</th><th>Hora</th><th>Ator</th><th>Ação</th><th>Resultado</th><th>Hash</th></tr></thead>
-          <tbody>{[...log].reverse().map((e) => (
-            <tr key={e.seq} className="border-t border-white/5"><td className="py-2 text-slate-500">{e.seq}</td><td>{new Date(e.at).toLocaleTimeString('pt-BR')}</td><td className="text-plasma">{e.actor}</td><td>{e.action}</td>
-              <td className={e.result === 'ok' ? 'text-acid' : 'text-alert'}>{e.result}</td><td className="text-slate-500">{e.hash.slice(0, 16)}…</td></tr>
+          <thead className="text-slate-500 text-left"><tr><th className="py-2">#</th><th>Hora</th><th>Ator</th><th>Ação</th><th>Recurso</th><th>Resultado</th><th>Hash</th></tr></thead>
+          <tbody>{dbLog.map((e) => (
+            <tr key={e.seq} className="border-t border-white/5"><td className="py-2 text-slate-500">{e.seq}</td><td>{new Date(e.at).toLocaleString('pt-BR')}</td><td className="text-plasma">{e.actor.split(':')[1] ?? e.actor}</td><td>{e.action}</td><td className="text-slate-400 max-w-48 truncate">{e.resource}</td>
+              <td className={e.result === 'ok' ? 'text-acid' : 'text-alert'}>{e.result}</td><td className="text-slate-500">{e.hash.slice(0, 12)}…</td></tr>
           ))}</tbody>
         </table></div>
       )}
