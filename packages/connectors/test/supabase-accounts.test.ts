@@ -23,6 +23,7 @@ const fakeSupabase: typeof fetch = async (input, init) => {
   if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}', { status: auth === `Bearer ${STRANGER}` ? 401 : 200 });
   if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify(auth === `Bearer ${OWNER}` || auth === `Bearer ${OWNER_AAL1}` ? [{ role: 'owner' }] : []));
   if (url.includes('/database/query')) return new Response(JSON.stringify([]));
+  if (url.includes('/user/repos')) return new Response(JSON.stringify([{ full_name: 'dono/repo', permissions: { push: true } }, { full_name: 'dono/outro', permissions: { push: false } }]));
   if (url.includes('/actions/secrets/public-key')) return new Response(JSON.stringify({ key: btoa(String.fromCharCode(...GHKEY.publicKey)), key_id: 'k1' }));
   if (url.includes('/actions/secrets/') && init?.method === 'PUT') { PUTS.push(JSON.parse(String(init.body)).encrypted_value); return new Response(null, { status: 201 }); }
   if (url.includes('/dispatches')) return new Response(null, { status: 204 });
@@ -136,6 +137,20 @@ describe('Supabase multi-conta', () => {
     expect(AUTHPATCH[0]!.site_url).toBe(f.url);
     expect(AUTHPATCH[0]!.uri_allow_list).toContain('https://antigo.com'); // preserva o que já existia
     expect((await call(e, '/api/publish/start', 'POST', undefined, OWNER_AAL1)).status).toBe(403);
+  });
+
+  it('várias contas: lista alvos e publica na conta/repositório escolhidos', async () => {
+    const e = env();
+    await call(e, '/api/supabase/accounts', 'POST', { label: 'P', token: TOK_A, projectLimit: 2 });
+    const g1 = await (await call(e, '/api/connections/github', 'POST', { label: 'GH1', token: 'github_pat_' + 'a'.repeat(40) })).json() as { id: string };
+    const g2 = await (await call(e, '/api/connections/github', 'POST', { label: 'GH2', token: 'github_pat_' + 'b'.repeat(40) })).json() as { id: string };
+    const c1 = await (await call(e, '/api/connections/cloudflare', 'POST', { label: 'CF1', token: 'cf' + 'c'.repeat(38) })).json() as { id: string };
+    expect(((await (await call(e, `/api/connections/${g2.id}/targets`)).json()) as { repos: { name: string }[] }).repos.map((r) => r.name)).toContain('dono/repo');
+    expect(((await (await call(e, `/api/connections/${c1.id}/targets`)).json()) as { accounts: { id: string }[] }).accounts[0]!.id).toBe('acc1');
+    expect((await call(e, '/api/publish/start', 'POST', { githubId: g1.id, repo: 'dono/repo', cloudflareId: c1.id, cloudflareAccountId: 'outra' })).status).toBe(404);
+    expect((await call(e, '/api/publish/start', 'POST', { githubId: g2.id, repo: '../x', cloudflareId: c1.id })).status).toBe(400);
+    expect((await call(e, '/api/publish/start', 'POST', { githubId: g2.id, repo: 'dono/repo', cloudflareId: c1.id, cloudflareAccountId: 'acc1' })).status).toBe(200);
+    expect((await call(e, '/api/publish/start', 'POST', { githubId: 'inexistente', repo: 'dono/repo' })).status).toBe(409);
   });
 
   it('sugere a conta com vaga', () => {

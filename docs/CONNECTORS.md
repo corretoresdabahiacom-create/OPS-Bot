@@ -42,3 +42,6 @@ Depois do 1º deploy: no Supabase → Authentication → URL Configuration, colo
 O bot grava `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` nos Secrets do GitHub (caixa selada, sem libsodium), dispara o workflow `deploy`, acompanha o resultado, descobre o endereço `*.workers.dev` e ajusta Site URL/Redirect URLs no Supabase.
 Token do GitHub precisa de: Contents, Workflows, Secrets, Actions (Read and write) e Metadata (Read). O token da Cloudflare deve enxergar uma só conta.
 Endpoints: `POST /api/publish/start`, `GET /api/publish/status`, `POST /api/publish/finish` (devolve `url` e `dashboardUrl`).
+
+### Várias contas
+Supabase, GitHub e Cloudflare aceitam quantas contas você quiser. No Assistente cada conta aparece como cartão selecionável; o bot lista os repositórios (GitHub) e as contas (Cloudflare) acessíveis pelo token escolhido, e o passo "Publicar" usa exatamente a combinação selecionada. `GET /api/connections/:id/targets` devolve repositórios/contas.

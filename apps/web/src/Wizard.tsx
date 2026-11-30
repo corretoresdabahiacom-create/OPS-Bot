@@ -29,7 +29,11 @@ export default function Wizard() {
   const [ref, setRef] = useState('');
   const [mig, setMig] = useState<MigrationStatus[] | null>(null);
   const [gh, setGh] = useState({ token: '', repo: 'corretoresdabahiacom-create/OPS-Bot' });
-  const [cf, setCf] = useState({ token: '' });
+  const [cf, setCf] = useState({ label: '', token: '' });
+  const [ghLabel, setGhLabel] = useState('');
+  const [selGh, setSelGh] = useState(''); const [repos, setRepos] = useState<{ name: string; push: boolean }[]>([]); const [selRepo, setSelRepo] = useState('');
+  const [selCf, setSelCf] = useState(''); const [cfAccs, setCfAccs] = useState<{ id: string; name: string }[]>([]); const [selCfAcc, setSelCfAcc] = useState('');
+  const [selSb, setSelSb] = useState('');
 
   const run = async (fn: () => Promise<void>, ok?: string) => {
     setBusy(true); setMsg(null);
@@ -44,6 +48,13 @@ export default function Wizard() {
   const checkMig = () => run(async () => setMig(await api(`/api/supabase/accounts/${accId}/migrations?ref=${ref}`)));
   useEffect(() => { setMig(null); if (accId && ref) checkMig(); }, [ref]);
 
+  const ghConns = conns.filter((c) => c.provider === 'github' && c.status === 'active');
+  const cfConns = conns.filter((c) => c.provider === 'cloudflare' && c.status === 'active');
+  useEffect(() => { if (!ghConns.some((c) => c.id === selGh)) setSelGh(ghConns[0]?.id ?? ''); }, [conns]);
+  useEffect(() => { if (!cfConns.some((c) => c.id === selCf)) setSelCf(cfConns[0]?.id ?? ''); }, [conns]);
+  useEffect(() => { setRepos([]); setSelRepo(''); if (selGh) run(async () => { const r = (await api<{ repos: { name: string; push: boolean }[] }>(`/api/connections/${selGh}/targets`)).repos; setRepos(r); setSelRepo((ghConns.find((c) => c.id === selGh)?.repo && r.find((x) => x.name === ghConns.find((c) => c.id === selGh)!.repo)?.name) || r.find((x) => x.push)?.name || r[0]?.name || ''); }); }, [selGh]);
+  useEffect(() => { setCfAccs([]); setSelCfAcc(''); if (selCf) run(async () => { const a = (await api<{ accounts: { id: string; name: string }[] }>(`/api/connections/${selCf}/targets`)).accounts; setCfAccs(a); setSelCfAcc(a.length === 1 ? a[0]!.id : ''); }); }, [selCf]);
+  useEffect(() => { if (!active.some((a) => a.id === selSb)) setSelSb(active[0]?.id ?? ''); }, [accounts]);
   const gOk = conns.some((c) => c.provider === 'github' && c.status === 'active');
   const cOk = conns.some((c) => c.provider === 'cloudflare' && c.status === 'active');
   const pending = mig?.filter((m) => m.state === 'pending' || m.state === 'adopted').length ?? 0;
@@ -52,14 +63,14 @@ export default function Wizard() {
   const publish = async () => {
     setPub({ phase: 'running', text: 'Gravando secrets no GitHub e iniciando o deploy…' });
     try {
-      const { since } = await api<{ since: number }>('/api/publish/start', 'POST');
+      const { since } = await api<{ since: number }>('/api/publish/start', 'POST', { githubId: selGh, repo: selRepo, cloudflareId: selCf, cloudflareAccountId: selCfAcc || undefined });
       for (let i = 0; i < 90; i++) {
         await new Promise((r) => setTimeout(r, 4000));
-        const st = await api<{ status: string; conclusion: string | null; url: string | null }>(`/api/publish/status?since=${since}`);
+        const st = await api<{ status: string; conclusion: string | null; url: string | null }>(`/api/publish/status?since=${since}&githubId=${selGh}&repo=${encodeURIComponent(selRepo)}`);
         setPub({ phase: 'running', text: `Deploy: ${st.status === 'none' ? 'aguardando início' : st.status}…`, logUrl: st.url });
         if (st.status === 'completed') {
           if (st.conclusion !== 'success') throw new Error(`O deploy terminou com "${st.conclusion}". Veja o log: ${st.url}`);
-          const f = await api<{ url: string; dashboardUrl: string }>('/api/publish/finish', 'POST');
+          const f = await api<{ url: string; dashboardUrl: string }>('/api/publish/finish', 'POST', { cloudflareId: selCf, cloudflareAccountId: selCfAcc || undefined, supabaseAccountId: selSb || undefined });
           setPub({ phase: 'done', text: 'Publicado e login liberado nesse endereço.', url: f.url, dash: f.dashboardUrl, logUrl: st.url });
           return;
         }
@@ -114,12 +125,13 @@ export default function Wizard() {
           <li>Em <b>Repository access</b> escolha só o repositório do bot. Permissões: <b>Contents</b>, <b>Pull requests</b>, <b>Workflows</b>, <b>Secrets</b>, <b>Actions</b> = Read and write; <b>Metadata</b> = Read.</li>
           <li>Cole abaixo. Nunca peça "todos os repositórios".</li>
         </ol>
-        <div className="grid md:grid-cols-3 gap-3 items-end">
-          <label className="flex flex-col gap-1">Repositório (dono/nome)<input value={gh.repo} onChange={(e) => setGh({ ...gh, repo: e.target.value })} /></label>
+        <ConnList items={ghConns} selected={selGh} onSelect={setSelGh} onRevoke={(id) => run(async () => { await api(`/api/connections/${id}`, 'DELETE'); await load(); }, 'Revogado.')} />
+        {repos.length > 0 && <label className="flex flex-col gap-1">Repositório do bot<select value={selRepo} onChange={(e) => setSelRepo(e.target.value)}>{repos.map((r) => <option key={r.name} value={r.name}>{r.name}{r.push ? '' : ' (sem permissão de escrita)'}</option>)}</select></label>}
+        <div className="grid md:grid-cols-3 gap-3 items-end border-t border-white/5 pt-3">
+          <label className="flex flex-col gap-1">{ghConns.length ? 'Adicionar outra conta — nome' : 'Nome da conta'}<input value={ghLabel} placeholder="GitHub pessoal" onChange={(e) => setGhLabel(e.target.value)} /></label>
           <label className="flex flex-col gap-1">Token<input type="password" autoComplete="off" value={gh.token} onChange={(e) => setGh({ ...gh, token: e.target.value })} /></label>
-          <button disabled={busy || !gh.token} onClick={() => run(async () => { await api('/api/connections/github', 'POST', { label: 'GitHub', ...gh }); setGh({ ...gh, token: '' }); await load(); }, 'GitHub conectado.')} className="py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
+          <button disabled={busy || !gh.token} onClick={() => run(async () => { const c = await api<{ id: string }>('/api/connections/github', 'POST', { label: ghLabel || 'GitHub', token: gh.token }); setGh({ ...gh, token: '' }); setGhLabel(''); await load(); setSelGh(c.id); }, 'GitHub conectado.')} className="py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
         </div>
-        <ConnList items={conns.filter((c) => c.provider === 'github')} onRevoke={(id) => run(async () => { await api(`/api/connections/${id}`, 'DELETE'); await load(); }, 'Revogado.')} />
       </Step>
 
       <Step n={4} done={cOk} title="Cloudflare — conta e permissão">
@@ -128,16 +140,19 @@ export default function Wizard() {
           <li>Abra <Link href="https://dash.cloudflare.com/profile/api-tokens">My Profile → API Tokens</Link> → <b>Create Token</b> → modelo <b>Edit Cloudflare Workers</b>.</li>
           <li>Cole abaixo (nada de Global API Key).</li>
         </ol>
-        <div className="grid md:grid-cols-3 gap-3 items-end">
-          <label className="flex flex-col gap-1 md:col-span-2">Token<input type="password" autoComplete="off" value={cf.token} onChange={(e) => setCf({ token: e.target.value })} /></label>
-          <button disabled={busy || !cf.token} onClick={() => run(async () => { await api('/api/connections/cloudflare', 'POST', { label: 'Cloudflare', ...cf }); setCf({ token: '' }); await load(); }, 'Cloudflare conectado.')} className="py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
+        <ConnList items={cfConns} selected={selCf} onSelect={setSelCf} onRevoke={(id) => run(async () => { await api(`/api/connections/${id}`, 'DELETE'); await load(); }, 'Revogado.')} />
+        {cfAccs.length > 1 && <label className="flex flex-col gap-1">Conta Cloudflare para publicar<select value={selCfAcc} onChange={(e) => setSelCfAcc(e.target.value)}><option value="">— escolha —</option>{cfAccs.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+        <div className="grid md:grid-cols-3 gap-3 items-end border-t border-white/5 pt-3">
+          <label className="flex flex-col gap-1">{cfConns.length ? 'Adicionar outra conta — nome' : 'Nome da conta'}<input value={cf.label} placeholder="Cloudflare pessoal" onChange={(e) => setCf({ ...cf, label: e.target.value })} /></label>
+          <label className="flex flex-col gap-1">Token<input type="password" autoComplete="off" value={cf.token} onChange={(e) => setCf({ ...cf, token: e.target.value })} /></label>
+          <button disabled={busy || !cf.token} onClick={() => run(async () => { const c = await api<{ id: string }>('/api/connections/cloudflare', 'POST', { label: cf.label || 'Cloudflare', token: cf.token }); setCf({ label: '', token: '' }); await load(); setSelCf(c.id); }, 'Cloudflare conectado.')} className="py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
         </div>
-        <ConnList items={conns.filter((c) => c.provider === 'cloudflare')} onRevoke={(id) => run(async () => { await api(`/api/connections/${id}`, 'DELETE'); await load(); }, 'Revogado.')} />
       </Step>
 
       <Step n={5} done={pub.phase === 'done'} title="Publicar — o bot fica no ar sozinho">
         <p className="text-slate-400">Com GitHub e Cloudflare conectados, o bot grava os secrets no repositório, dispara o deploy, descobre o endereço e libera o login nele no Supabase. Depois, cada mudança no GitHub se publica sozinha.</p>
-        <button disabled={!gOk || !cOk || pub.phase === 'running'} onClick={publish} className="px-5 py-2.5 rounded-lg border border-acid/40 text-acid hover:bg-acid/10 disabled:opacity-30">{pub.phase === 'running' ? 'Publicando…' : 'Publicar na Cloudflare'}</button>
+        {active.length > 1 && <label className="flex flex-col gap-1">Conta Supabase do login do bot<select value={selSb} onChange={(e) => setSelSb(e.target.value)}>{active.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
+        <button disabled={!gOk || !cOk || !selRepo || (cfAccs.length > 1 && !selCfAcc) || pub.phase === 'running'} onClick={publish} className="px-5 py-2.5 rounded-lg border border-acid/40 text-acid hover:bg-acid/10 disabled:opacity-30">{pub.phase === 'running' ? 'Publicando…' : 'Publicar na Cloudflare'}</button>
         {pub.text && <p className={pub.phase === 'failed' ? 'text-alert' : 'text-slate-300'}>{pub.text}</p>}
         {pub.url && <p className="text-acid">Seu bot: <Link href={pub.url}>{pub.url}</Link></p>}
         {pub.dash && <p className="text-slate-300">Projeto na Cloudflare: <Link href={pub.dash}>{pub.dash}</Link></p>}
@@ -146,10 +161,10 @@ export default function Wizard() {
   );
 }
 
-function ConnList({ items, onRevoke }: { items: ProviderConnection[]; onRevoke: (id: string) => void }) {
-  return <>{items.filter((c) => c.status === 'active').map((c) => (
-    <div key={c.id} className="rounded-lg border border-white/10 p-3">
-      <div className="flex justify-between"><span className="text-white">{c.label}</span><button onClick={() => confirm('Revogar e apagar o token do cofre?') && onRevoke(c.id)} className="text-alert">Revogar</button></div>
+function ConnList({ items, selected, onSelect, onRevoke }: { items: ProviderConnection[]; selected: string; onSelect: (id: string) => void; onRevoke: (id: string) => void }) {
+  return <>{items.map((c) => (
+    <div key={c.id} onClick={() => onSelect(c.id)} className={`rounded-lg border p-3 cursor-pointer ${selected === c.id ? 'border-neon/60 bg-neon/5' : 'border-white/10'}`}>
+      <div className="flex justify-between"><span className="text-white">{selected === c.id ? '◉' : '○'} {c.label}</span><button onClick={(e) => { e.stopPropagation(); if (confirm('Revogar e apagar o token do cofre?')) onRevoke(c.id); }} className="text-alert">Revogar</button></div>
       {c.details.map((d) => <div key={d} className="text-slate-400">✓ {d}</div>)}
       {c.warnings.map((w) => <div key={w} className="text-amber-300">⚠ {w}</div>)}
     </div>))}</>;
