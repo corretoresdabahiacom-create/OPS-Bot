@@ -1,0 +1,19 @@
+@import "tailwindcss";
+@theme {
+  --font-display: "Orbitron", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --color-void: #05070d; --color-panel: #0b1020; --color-neon: #22e4ff; --color-plasma: #a855f7;
+  --color-acid: #4ade80; --color-warn: #fbbf24; --color-alert: #ff3d6e;
+}
+body { background: var(--color-void); color: #cfe3ff; font-family: var(--font-sans); }
+.grid-bg { background-image: linear-gradient(rgba(34,228,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(34,228,255,.05) 1px, transparent 1px); background-size: 40px 40px; }
+.glass { background: linear-gradient(160deg, rgba(17,25,48,.8), rgba(8,12,24,.75)); border: 1px solid rgba(34,228,255,.18); backdrop-filter: blur(14px); box-shadow: 0 0 0 1px rgba(168,85,247,.06), 0 20px 60px -20px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.04); }
+.glow { text-shadow: 0 0 12px rgba(34,228,255,.7); }
+.scan::after { content:""; position:fixed; inset:0; pointer-events:none; background: repeating-linear-gradient(0deg, rgba(255,255,255,.015) 0 1px, transparent 1px 3px); }
+@keyframes pulse-ring { 0%{box-shadow:0 0 0 0 currentColor} 100%{box-shadow:0 0 0 10px transparent} }
+.pulse { animation: pulse-ring 1.8s infinite; }
+@keyframes sweep { from{transform:translateX(-100%)} to{transform:translateX(100%)} }
+.sweep { position:relative; overflow:hidden } .sweep::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(34,228,255,.12),transparent);animation:sweep 3s linear infinite}
+input, select, textarea { background: rgba(5,7,13,.8); border: 1px solid rgba(34,228,255,.2); border-radius: .5rem; padding: .5rem .7rem; font-family: var(--font-mono); font-size: .8rem; color: #e2f3ff; outline: none; }
+input:focus, select:focus, textarea:focus { border-color: var(--color-neon); box-shadow: 0 0 0 3px rgba(34,228,255,.15); }

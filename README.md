@@ -1,0 +1,24 @@
+# Universal Ops Bot
+
+Plataforma autônoma de engenharia/DevOps com controle soberano do proprietário. Monorepo TypeScript strict.
+
+```
+apps/web            Painel React + Tailwind v4 (visual futurista)
+apps/api            Cloudflare Worker: /health, /api/policy/evaluate, /api/lea/validate
+packages/contracts  Tipos compartilhados (Operation, Decision, Approval, AuditEntry…)
+packages/security   Risco R1–R4, motor de políticas, aprovações vinculadas, auditoria por hash,
+                    kill switch, integridade da Constituição, redação de segredos, validador LEA
+migrations/         0001_core_security.sql — multi-tenant, RBAC, RLS, auditoria imutável, estado soberano
+docs/               Constituição (+ hash), status, arquitetura, segurança
+```
+
+## Rodar (Windows/PowerShell)
+```powershell
+npm install
+npm test          # 28 testes de segurança
+npm run typecheck
+npm run dev       # painel em http://localhost:5173
+cd apps/api; npx wrangler dev   # API local
+```
+
+Hash da Constituição v1: `fc2f294502cdef457a9717e362c05c9d39fe70b05c80c9d4c0f6205a974ab985` — configure como secret `CONSTITUTION_HASH` no Worker.

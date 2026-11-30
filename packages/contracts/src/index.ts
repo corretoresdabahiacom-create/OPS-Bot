@@ -1,0 +1,72 @@
+// Contratos tipados compartilhados entre web, api, agentes e LEA.
+
+export type RiskLevel = 'R1' | 'R2' | 'R3' | 'R4';
+export type Environment = 'development' | 'staging' | 'production' | 'local';
+export type Provider = 'github' | 'supabase' | 'cloudflare' | 'local' | 'system';
+export type SystemState = 'ACTIVE' | 'PAUSED' | 'DISABLED' | 'EMERGENCY_LOCKDOWN';
+export type ActorKind = 'owner' | 'admin' | 'orchestrator' | 'agent' | 'connector' | 'runner' | 'lea' | 'ai_provider';
+
+export type OperationKind =
+  | 'read' | 'analyze' | 'logs.read'
+  | 'file.write' | 'code.change' | 'deps.install' | 'branch.create' | 'test.run' | 'migration.create'
+  | 'dns.change' | 'secret.write' | 'config.prod' | 'migration.apply' | 'permission.change' | 'deploy'
+  | 'database.delete' | 'repo.delete' | 'backup.delete' | 'service.shutdown' | 'ownership.change'
+  | 'billing.purchase' | 'billing.limit' | 'command.exec'
+  // Operações soberanas: nunca executáveis por agentes.
+  | 'policy.change' | 'constitution.change' | 'killswitch.change' | 'permission.self_grant';
+
+export interface Actor { id: string; kind: ActorKind; strongAuth?: boolean }
+
+export interface Operation {
+  id: string;
+  kind: OperationKind;
+  provider: Provider;
+  environment: Environment;
+  orgId: string;
+  projectId: string;
+  resource: string;
+  params: Record<string, unknown>;
+  estimatedCostUsd?: number;
+}
+
+export interface PolicyRule {
+  id: string;
+  effect: 'allow' | 'deny';
+  kinds: OperationKind[];
+  providers?: Provider[];
+  environments?: Environment[];
+  projectId?: string;
+  maxCostUsd?: number;
+  expiresAt?: number; // epoch ms
+}
+
+export type AutonomyMode = 'conservative' | 'advanced' | 'policy';
+
+export interface Approval {
+  id: string;
+  operationId: string;
+  fingerprint: string; // sha256 dos parâmetros canônicos
+  approvedBy: string;
+  expiresAt: number;
+  usedAt?: number;
+}
+
+export type Decision =
+  | { outcome: 'allow'; risk: RiskLevel; reason: string }
+  | { outcome: 'require_approval'; risk: RiskLevel; reason: string }
+  | { outcome: 'deny'; risk: RiskLevel; reason: string };
+
+export interface AuditEntry {
+  seq: number;
+  at: number;
+  actor: string;
+  action: string;
+  resource: string;
+  result: 'ok' | 'denied' | 'error';
+  prevHash: string;
+  hash: string;
+}
+
+export type TaskStatus =
+  | 'awaiting_analysis' | 'planning' | 'awaiting_approval' | 'running'
+  | 'testing' | 'fixing' | 'done' | 'failed' | 'intervention_required';

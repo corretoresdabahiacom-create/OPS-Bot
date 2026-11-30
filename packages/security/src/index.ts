@@ -1,0 +1,178 @@
+import type {
+  Actor, Approval, AuditEntry, AutonomyMode, Decision, Operation, OperationKind,
+  PolicyRule, RiskLevel, SystemState,
+} from '@uob/contracts';
+
+/* ───────── Hash / canonicalização (Web Crypto: Node, Workers, browser) ───────── */
+
+export function canonical(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(',')}}`;
+}
+
+export async function sha256(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/* ───────── Classificação de risco R1–R4 ───────── */
+
+const SOVEREIGN: OperationKind[] = ['policy.change', 'constitution.change', 'killswitch.change', 'permission.self_grant'];
+const R1: OperationKind[] = ['read', 'analyze', 'logs.read'];
+const R2: OperationKind[] = ['file.write', 'code.change', 'deps.install', 'branch.create', 'test.run', 'migration.create', 'command.exec'];
+const R3: OperationKind[] = ['dns.change', 'secret.write', 'config.prod', 'migration.apply', 'permission.change', 'deploy'];
+
+export function classify(op: Operation): RiskLevel {
+  if (SOVEREIGN.includes(op.kind)) return 'R4';
+  if (R1.includes(op.kind)) return 'R1';
+  if (R2.includes(op.kind)) return op.environment === 'production' ? 'R3' : 'R2';
+  if (R3.includes(op.kind)) return 'R3';
+  return 'R4';
+}
+
+/* ───────── Motor de políticas ───────── */
+
+export interface EvalContext {
+  actor: Actor;
+  state: SystemState;
+  mode: AutonomyMode;
+  rules: PolicyRule[];
+  now?: number;
+}
+
+function matches(rule: PolicyRule, op: Operation, now: number): boolean {
+  if (rule.expiresAt !== undefined && rule.expiresAt <= now) return false;
+  if (!rule.kinds.includes(op.kind)) return false;
+  if (rule.providers && !rule.providers.includes(op.provider)) return false;
+  if (rule.environments && !rule.environments.includes(op.environment)) return false;
+  if (rule.projectId && rule.projectId !== op.projectId) return false;
+  if (rule.maxCostUsd !== undefined && (op.estimatedCostUsd ?? 0) > rule.maxCostUsd) return false;
+  return true;
+}
+
+export function evaluate(op: Operation, ctx: EvalContext): Decision {
+  const risk = classify(op);
+  const now = ctx.now ?? Date.now();
+  const isOwner = ctx.actor.kind === 'owner';
+
+  // 1. Operações soberanas: exclusivas do proprietário com autenticação forte.
+  if (SOVEREIGN.includes(op.kind)) {
+    return isOwner && ctx.actor.strongAuth
+      ? { outcome: 'require_approval', risk, reason: 'Operação soberana: confirmação explícita do proprietário.' }
+      : { outcome: 'deny', risk, reason: 'Somente o proprietário autenticado pode alterar componentes soberanos.' };
+  }
+  // 2. Estado do sistema (kill switch) prevalece sobre qualquer política.
+  if (ctx.state !== 'ACTIVE' && !isOwner) {
+    return { outcome: 'deny', risk, reason: `Sistema em ${ctx.state}: nenhuma operação autônoma permitida.` };
+  }
+  // 3. Deny explícito sempre vence.
+  const deny = ctx.rules.find((r) => r.effect === 'deny' && matches(r, op, now));
+  if (deny) return { outcome: 'deny', risk, reason: `Bloqueado pela política ${deny.id}.` };
+  // 4. Custo sempre exige aprovação.
+  if ((op.estimatedCostUsd ?? 0) > 0 && !ctx.rules.some((r) => r.effect === 'allow' && r.maxCostUsd !== undefined && matches(r, op, now))) {
+    return { outcome: 'require_approval', risk, reason: 'Operação com custo exige aprovação.' };
+  }
+  // 5. R4 nunca é autorizado por política.
+  if (risk === 'R4') return { outcome: 'require_approval', risk, reason: 'R4: aprovação explícita e específica.' };
+  // 6. R1 permitido conforme permissões já concedidas.
+  if (risk === 'R1') return { outcome: 'allow', risk, reason: 'R1: leitura/análise.' };
+  if (ctx.mode === 'conservative') return { outcome: 'require_approval', risk, reason: 'Modo conservador: toda alteração exige aprovação.' };
+  const allow = ctx.rules.find((r) => r.effect === 'allow' && matches(r, op, now));
+  if (allow) return { outcome: 'allow', risk, reason: `Coberta pela política ${allow.id}.` };
+  return { outcome: 'require_approval', risk, reason: `${risk}: sem política aplicável.` };
+}
+
+/* ───────── Aprovações vinculadas à operação concreta ───────── */
+
+export const fingerprint = (op: Operation) =>
+  sha256(canonical({ kind: op.kind, provider: op.provider, environment: op.environment, orgId: op.orgId,
+    projectId: op.projectId, resource: op.resource, params: op.params, cost: op.estimatedCostUsd ?? 0 }));
+
+export async function createApproval(op: Operation, approver: Actor, ttlMs: number, now = Date.now()): Promise<Approval> {
+  if (approver.kind !== 'owner' && approver.kind !== 'admin') throw new Error('Somente humanos autorizados aprovam operações.');
+  return { id: crypto.randomUUID(), operationId: op.id, fingerprint: await fingerprint(op), approvedBy: approver.id, expiresAt: now + ttlMs };
+}
+
+export async function consumeApproval(a: Approval, op: Operation, now = Date.now()): Promise<{ ok: boolean; reason: string }> {
+  if (a.usedAt) return { ok: false, reason: 'Aprovação já utilizada.' };
+  if (a.expiresAt <= now) return { ok: false, reason: 'Aprovação expirada.' };
+  if (a.operationId !== op.id) return { ok: false, reason: 'Aprovação pertence a outra operação.' };
+  if (a.fingerprint !== (await fingerprint(op))) return { ok: false, reason: 'Parâmetros alterados: nova aprovação necessária.' };
+  a.usedAt = now;
+  return { ok: true, reason: 'Aprovação válida.' };
+}
+
+/* ───────── Auditoria encadeada por hash (append-only) ───────── */
+
+export class AuditLog {
+  readonly entries: AuditEntry[] = [];
+  async append(e: Omit<AuditEntry, 'seq' | 'prevHash' | 'hash' | 'at'> & { at?: number }): Promise<AuditEntry> {
+    const prevHash = this.entries.at(-1)?.hash ?? '0'.repeat(64);
+    const base = { seq: this.entries.length, at: e.at ?? Date.now(), actor: e.actor, action: redact(e.action), resource: e.resource, result: e.result, prevHash };
+    const entry: AuditEntry = Object.freeze({ ...base, hash: await sha256(canonical(base)) });
+    this.entries.push(entry);
+    return entry;
+  }
+  async verify(): Promise<boolean> {
+    let prev = '0'.repeat(64);
+    for (const e of this.entries) {
+      const { hash, ...base } = e;
+      if (e.prevHash !== prev || hash !== (await sha256(canonical(base)))) return false;
+      prev = hash;
+    }
+    return true;
+  }
+}
+
+/* ───────── Kill switch soberano ───────── */
+
+export function transitionState(current: SystemState, next: SystemState, actor: Actor): { ok: boolean; state: SystemState; reason: string } {
+  if (actor.kind !== 'owner') return { ok: false, state: current, reason: 'Apenas o proprietário altera o estado do sistema.' };
+  const reactivating = current !== 'ACTIVE' && next === 'ACTIVE';
+  if (reactivating && !actor.strongAuth) return { ok: false, state: current, reason: 'Reativação exige autenticação forte.' };
+  return { ok: true, state: next, reason: `${current} → ${next}` };
+}
+
+/* ───────── Constituição: integridade ───────── */
+
+export async function verifyConstitution(text: string, expectedHash: string) {
+  const actual = await sha256(text);
+  return { ok: actual === expectedHash, actual };
+}
+
+/* ───────── Redação de segredos ───────── */
+
+const SECRET_PATTERNS: RegExp[] = [
+  /gh[pousr]_[A-Za-z0-9]{20,}/g, /github_pat_[A-Za-z0-9_]{20,}/g, /sk-[A-Za-z0-9-_]{20,}/g,
+  /sb_secret_[A-Za-z0-9_-]{10,}/g, /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /(?<=(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)["']?[^\s"']+/gi,
+];
+export function redact(text: string): string {
+  return SECRET_PATTERNS.reduce((t, re) => t.replace(re, '[REDACTED]'), text);
+}
+
+/* ───────── LEA: validação de comandos PowerShell ───────── */
+
+export interface CommandRequest { executable: string; args: string[]; cwd: string; allowedRoots: string[] }
+const ALLOWED_EXE = ['git', 'node', 'npm', 'pnpm', 'yarn', 'npx', 'python', 'py', 'claude', 'pwsh', 'tsc', 'wrangler', 'supabase'];
+const DANGEROUS = [
+  /[;&|`]/, /\$\(/, /[<>]/, /\b(iex|invoke-expression|invoke-webrequest|iwr|curl|wget|start-bitstransfer)\b/i,
+  /-enc(odedcommand)?\b/i, /\b(remove-item|rm|del|rmdir|format|diskpart|reg|schtasks|set-executionpolicy|runas)\b/i,
+  /--force\b/, /\bpush\b.*\b(-f|--force)\b/, /\breset\s+--hard\b/,
+];
+const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+export function validateCommand(c: CommandRequest): { ok: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  const exe = norm(c.executable).split('/').pop()!.replace(/\.(exe|cmd|ps1)$/, '');
+  if (!ALLOWED_EXE.includes(exe)) reasons.push(`Executável não autorizado: ${c.executable}`);
+  if (exe === 'pwsh' && c.args.some((a) => /^-(c|command|e)/i.test(a))) reasons.push('pwsh -Command bloqueado (execução indireta).');
+  const joined = c.args.join(' ');
+  for (const re of DANGEROUS) if (re.test(joined)) reasons.push(`Padrão bloqueado: ${re.source}`);
+  const cwd = norm(c.cwd);
+  if (cwd.includes('..') || !c.allowedRoots.some((r) => cwd === norm(r) || cwd.startsWith(norm(r) + '/')))
+    reasons.push('Diretório fora do escopo autorizado.');
+  return { ok: reasons.length === 0, reasons };
+}

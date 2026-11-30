@@ -1,0 +1,6 @@
+name = "uob-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+# Secrets (via `wrangler secret put`, nunca no repo): SUPABASE_URL, SUPABASE_SECRET_KEY, CONSTITUTION_HASH
+[vars]
+ENVIRONMENT = "development"
