@@ -48,7 +48,26 @@ export default function Wizard() {
   const cOk = conns.some((c) => c.provider === 'cloudflare' && c.status === 'active');
   const pending = mig?.filter((m) => m.state === 'pending' || m.state === 'adopted').length ?? 0;
   const dbOk = mig !== null && mig.every((m) => m.state === 'applied');
-  const total = 4, done = [active.length > 0, dbOk, gOk, cOk].filter(Boolean).length;
+  const [pub, setPub] = useState<{ phase: 'idle' | 'running' | 'done' | 'failed'; text: string; url?: string; dash?: string; logUrl?: string | null }>({ phase: 'idle', text: '' });
+  const publish = async () => {
+    setPub({ phase: 'running', text: 'Gravando secrets no GitHub e iniciando o deploy…' });
+    try {
+      const { since } = await api<{ since: number }>('/api/publish/start', 'POST');
+      for (let i = 0; i < 90; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const st = await api<{ status: string; conclusion: string | null; url: string | null }>(`/api/publish/status?since=${since}`);
+        setPub({ phase: 'running', text: `Deploy: ${st.status === 'none' ? 'aguardando início' : st.status}…`, logUrl: st.url });
+        if (st.status === 'completed') {
+          if (st.conclusion !== 'success') throw new Error(`O deploy terminou com "${st.conclusion}". Veja o log: ${st.url}`);
+          const f = await api<{ url: string; dashboardUrl: string }>('/api/publish/finish', 'POST');
+          setPub({ phase: 'done', text: 'Publicado e login liberado nesse endereço.', url: f.url, dash: f.dashboardUrl, logUrl: st.url });
+          return;
+        }
+      }
+      throw new Error('O deploy demorou demais; veja a aba Actions do GitHub.');
+    } catch (e) { setPub({ phase: 'failed', text: (e as Error).message }); }
+  };
+  const total = 5, done = [active.length > 0, dbOk, gOk, cOk, pub.phase === 'done'].filter(Boolean).length;
 
   return (
     <div className="space-y-5">
@@ -92,7 +111,7 @@ export default function Wizard() {
       <Step n={3} done={gOk} title="GitHub — conta e permissão">
         <ol className="list-decimal ml-4 space-y-1 text-slate-400">
           <li>Abra <Link href="https://github.com/settings/personal-access-tokens/new">Fine-grained token</Link> (recomendado, não o "classic").</li>
-          <li>Em <b>Repository access</b> escolha só o repositório do bot. Permissões: <b>Contents</b>, <b>Pull requests</b>, <b>Workflows</b> = Read and write; <b>Metadata</b> = Read.</li>
+          <li>Em <b>Repository access</b> escolha só o repositório do bot. Permissões: <b>Contents</b>, <b>Pull requests</b>, <b>Workflows</b>, <b>Secrets</b>, <b>Actions</b> = Read and write; <b>Metadata</b> = Read.</li>
           <li>Cole abaixo. Nunca peça "todos os repositórios".</li>
         </ol>
         <div className="grid md:grid-cols-3 gap-3 items-end">
@@ -114,6 +133,14 @@ export default function Wizard() {
           <button disabled={busy || !cf.token} onClick={() => run(async () => { await api('/api/connections/cloudflare', 'POST', { label: 'Cloudflare', ...cf }); setCf({ token: '' }); await load(); }, 'Cloudflare conectado.')} className="py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
         </div>
         <ConnList items={conns.filter((c) => c.provider === 'cloudflare')} onRevoke={(id) => run(async () => { await api(`/api/connections/${id}`, 'DELETE'); await load(); }, 'Revogado.')} />
+      </Step>
+
+      <Step n={5} done={pub.phase === 'done'} title="Publicar — o bot fica no ar sozinho">
+        <p className="text-slate-400">Com GitHub e Cloudflare conectados, o bot grava os secrets no repositório, dispara o deploy, descobre o endereço e libera o login nele no Supabase. Depois, cada mudança no GitHub se publica sozinha.</p>
+        <button disabled={!gOk || !cOk || pub.phase === 'running'} onClick={publish} className="px-5 py-2.5 rounded-lg border border-acid/40 text-acid hover:bg-acid/10 disabled:opacity-30">{pub.phase === 'running' ? 'Publicando…' : 'Publicar na Cloudflare'}</button>
+        {pub.text && <p className={pub.phase === 'failed' ? 'text-alert' : 'text-slate-300'}>{pub.text}</p>}
+        {pub.url && <p className="text-acid">Seu bot: <Link href={pub.url}>{pub.url}</Link></p>}
+        {pub.dash && <p className="text-slate-300">Projeto na Cloudflare: <Link href={pub.dash}>{pub.dash}</Link></p>}
       </Step>
     </div>
   );

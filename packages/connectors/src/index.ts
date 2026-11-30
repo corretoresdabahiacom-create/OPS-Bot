@@ -1,6 +1,7 @@
 import type { SupabaseAccount, SupabaseProjectInfo } from '@uob/contracts';
 export * from './migrator';
 export * from './verify';
+export * from './publish';
 export { MIGRATIONS } from './migrations.generated';
 
 export const SUPABASE_API = 'https://api.supabase.com';

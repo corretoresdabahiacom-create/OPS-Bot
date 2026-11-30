@@ -37,3 +37,8 @@ Um único Worker serve painel + API. A cada push em `main`, `.github/workflows/d
 `scripts/cf-prepare.mjs` cria o KV `uob-vault` e o secret `VAULT_KEY` (uma única vez). Sem `CLOUDFLARE_API_TOKEN` o deploy é pulado.
 Segredos do GitHub necessários: `CLOUDFLARE_API_TOKEN` (modelo "Edit Cloudflare Workers" + permissão KV Edit) e, se o token enxergar mais de uma conta, `CLOUDFLARE_ACCOUNT_ID`.
 Depois do 1º deploy: no Supabase → Authentication → URL Configuration, coloque a URL `*.workers.dev` em Site URL / Redirect URLs.
+
+### Publicar automático (aba Assistente, passo 5)
+O bot grava `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` nos Secrets do GitHub (caixa selada, sem libsodium), dispara o workflow `deploy`, acompanha o resultado, descobre o endereço `*.workers.dev` e ajusta Site URL/Redirect URLs no Supabase.
+Token do GitHub precisa de: Contents, Workflows, Secrets, Actions (Read and write) e Metadata (Read). O token da Cloudflare deve enxergar uma só conta.
+Endpoints: `POST /api/publish/start`, `GET /api/publish/status`, `POST /api/publish/finish` (devolve `url` e `dashboardUrl`).

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { handle, type Env, type KV } from '../../../apps/api/src/index';
-import { pickAccountForNewProject } from '../src/index';
+import { pickAccountForNewProject, sealBox, openSealed } from '../src/index';
+import nacl from 'tweetnacl';
 import { seal, unseal } from '@uob/security';
 import type { SupabaseAccount } from '@uob/contracts';
 
@@ -14,6 +15,7 @@ const TOK_A = 'sbp_' + 'a'.repeat(40), TOK_B = 'sbp_' + 'b'.repeat(40);
 const jwt = (aal: string) => `h.${btoa(JSON.stringify({ aal })).replace(/=+$/, '')}.s`;
 const OWNER = jwt('aal2'), OWNER_AAL1 = jwt('aal1'), STRANGER = jwt('aal2') + 'x';
 const REF = 'a'.repeat(20);
+const GHKEY = nacl.box.keyPair(); const PUTS: string[] = []; const AUTHPATCH: { site_url: string; uri_allow_list: string }[] = [];
 // Supabase (Auth + REST + Management API) falso: cada token enxerga só os próprios projetos.
 const fakeSupabase: typeof fetch = async (input, init) => {
   const url = String(input);
@@ -21,9 +23,17 @@ const fakeSupabase: typeof fetch = async (input, init) => {
   if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}', { status: auth === `Bearer ${STRANGER}` ? 401 : 200 });
   if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify(auth === `Bearer ${OWNER}` || auth === `Bearer ${OWNER_AAL1}` ? [{ role: 'owner' }] : []));
   if (url.includes('/database/query')) return new Response(JSON.stringify([]));
+  if (url.includes('/actions/secrets/public-key')) return new Response(JSON.stringify({ key: btoa(String.fromCharCode(...GHKEY.publicKey)), key_id: 'k1' }));
+  if (url.includes('/actions/secrets/') && init?.method === 'PUT') { PUTS.push(JSON.parse(String(init.body)).encrypted_value); return new Response(null, { status: 201 }); }
+  if (url.includes('/dispatches')) return new Response(null, { status: 204 });
+  if (url.includes('/workflows/deploy.yml/runs')) return new Response(JSON.stringify({ workflow_runs: [{ status: 'completed', conclusion: 'success', created_at: new Date().toISOString(), html_url: 'https://gh/run' }] }));
+  if (url.endsWith('/user/tokens/verify')) return new Response(JSON.stringify({ success: true, result: { status: 'active' } }));
+  if (url.endsWith('/v4/accounts')) return new Response(JSON.stringify({ success: true, result: [{ id: 'acc1', name: 'x' }] }));
+  if (url.endsWith('/workers/subdomain')) return new Response(JSON.stringify({ success: true, result: { subdomain: 'meu' } }));
+  if (url.includes('/config/auth')) { if (init?.method === 'PATCH') AUTHPATCH.push(JSON.parse(String(init.body))); return new Response(JSON.stringify({ uri_allow_list: 'https://antigo.com' })); }
   if (url.startsWith('https://api.github.com')) return new Response(JSON.stringify(url.endsWith('/user') ? { login: 'dono' } : { full_name: 'dono/repo', permissions: { push: true } }), { headers: { 'x-oauth-scopes': '' } });
   const data: Record<string, { orgs: unknown[]; projects: unknown[] }> = {
-    [`Bearer ${TOK_A}`]: { orgs: [{ id: 'o1', name: 'Pessoal' }], projects: [{ id: REF, name: 'barberflow', region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'o1' }, { id: 'refA2', name: 'old', region: 'sa-east-1', status: 'INACTIVE', organization_id: 'o1' }] },
+    [`Bearer ${TOK_A}`]: { orgs: [{ id: 'o1', name: 'Pessoal' }], projects: [{ id: REF, name: 'barberflow', region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'o1' }, { id: 'auth', name: 'login', region: 'sa-east-1', status: 'INACTIVE', organization_id: 'o1' }, { id: 'refA2', name: 'old', region: 'sa-east-1', status: 'INACTIVE', organization_id: 'o1' }] },
     [`Bearer ${TOK_B}`]: { orgs: [{ id: 'o2', name: 'Cliente' }], projects: [] },
   };
   const d = data[auth ?? ''];
@@ -99,6 +109,33 @@ describe('Supabase multi-conta', () => {
     expect(await r.text()).not.toContain(tok);
     expect([...e.VAULT.store.values()].join()).not.toContain(tok);
     expect((await call(e, '/api/connections/github', 'POST', { token: 'curto' })).status).toBe(400);
+  });
+
+  it('secret do GitHub: caixa selada abre com a chave privada e não vaza o valor', () => {
+    const sealed = sealBox('cf-token-123', btoa(String.fromCharCode(...GHKEY.publicKey)));
+    expect(sealed).not.toContain('cf-token');
+    expect(openSealed(sealed, GHKEY.publicKey, GHKEY.secretKey)).toBe('cf-token-123');
+    expect(openSealed(sealed, GHKEY.publicKey, nacl.box.keyPair().secretKey)).toBeNull();
+  });
+
+  it('publicar: grava secrets, dispara deploy, acompanha e libera o login no Supabase', async () => {
+    const e = env();
+    await call(e, '/api/supabase/accounts', 'POST', { label: 'P', token: TOK_A, projectLimit: 2 });
+    expect((await call(e, '/api/publish/start', 'POST')).status).toBe(409); // sem GitHub/Cloudflare
+    await call(e, '/api/connections/github', 'POST', { token: 'github_pat_' + 'x'.repeat(40), repo: 'dono/repo' });
+    await call(e, '/api/connections/cloudflare', 'POST', { token: 'cf' + 'y'.repeat(38) });
+    PUTS.length = 0;
+    const st = await (await call(e, '/api/publish/start', 'POST')).json() as { started: boolean; since: number };
+    expect(st.started).toBe(true);
+    expect(PUTS).toHaveLength(2);
+    expect(PUTS.join()).not.toContain('yyyy');
+    const run = await (await call(e, `/api/publish/status?since=${st.since}`)).json() as { status: string; conclusion: string };
+    expect(run).toMatchObject({ status: 'completed', conclusion: 'success' });
+    const f = await (await call(e, '/api/publish/finish', 'POST')).json() as { url: string };
+    expect(f.url).toBe('https://uob-api.meu.workers.dev');
+    expect(AUTHPATCH[0]!.site_url).toBe(f.url);
+    expect(AUTHPATCH[0]!.uri_allow_list).toContain('https://antigo.com'); // preserva o que já existia
+    expect((await call(e, '/api/publish/start', 'POST', undefined, OWNER_AAL1)).status).toBe(403);
   });
 
   it('sugere a conta com vaga', () => {

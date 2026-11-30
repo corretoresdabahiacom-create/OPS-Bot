@@ -1,6 +1,6 @@
 import type { AutonomyMode, Operation, PolicyRule, ProjectBinding, ProviderConnection, SupabaseAccount } from '@uob/contracts';
 import { evaluate, redact, seal, unseal, validateCommand } from '@uob/security';
-import { MIGRATIONS, SupabaseManagement, apply, isSupabasePat, migrationStatus, pickAccountForNewProject, verifyCloudflare, verifyGithub } from '@uob/connectors';
+import { MIGRATIONS, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 
 export interface KV {
   get(key: string): Promise<string | null>;
@@ -83,6 +83,17 @@ async function refresh(env: Env, acc: SupabaseAccount, fetcher: typeof fetch): P
   return acc;
 }
 
+
+/** Token ativo de um provedor (decifrado só em memória). */
+async function connToken(env: Env, provider: 'github' | 'cloudflare'): Promise<{ token: string; conn: ProviderConnection }> {
+  const conn = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.provider === provider && c.status === 'active').sort((a, b) => b.lastCheckedAt - a.lastCheckedAt)[0];
+  if (!conn) throw new HttpError(409, `Conecte o ${provider === 'github' ? 'GitHub' : 'Cloudflare'} no Assistente primeiro.`);
+  const sealed = await env.VAULT.get(`secret:conn:${conn.id}`);
+  if (!sealed) throw new HttpError(409, 'Credencial revogada.');
+  return { token: await unseal(sealed, requireVault(env), conn.id), conn };
+}
+const DEPLOY_FILE = 'deploy.yml', SCRIPT = 'uob-api';
+
 export async function handle(req: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
   const { pathname } = new URL(req.url);
   const m = req.method;
@@ -95,7 +106,7 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
     }
     if (pathname === '/api/lea/validate' && m === 'POST') return json(validateCommand(await body(req)));
 
-    if (/^\/api\/(supabase|bindings|connections)/.test(pathname)) await requireOwner(req, env, fetcher);
+    if (/^\/api\/(supabase|bindings|connections|publish)/.test(pathname)) await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -178,7 +189,7 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       if (!v.ok) throw new HttpError(400, v.error ?? 'Token recusado.');
       const id = crypto.randomUUID();
       await env.VAULT.put(`secret:conn:${id}`, await seal(token, requireVault(env), id));
-      const conn: ProviderConnection = { id, provider, label, status: 'active', details: v.details, warnings: v.warnings, lastCheckedAt: Date.now() };
+      const conn: ProviderConnection = { id, provider, label, status: 'active', details: v.details, warnings: v.warnings, lastCheckedAt: Date.now(), ...(provider === 'github' && b.repo?.trim() ? { repo: b.repo.trim() } : {}) };
       await env.VAULT.put(`meta:conn:${id}`, JSON.stringify(conn));
       return json(conn, 201);
     }
@@ -190,6 +201,39 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       const next = { ...(JSON.parse(raw) as ProviderConnection), status: 'revoked' as const };
       await env.VAULT.put(`meta:conn:${del[1]}`, JSON.stringify(next));
       return json(next);
+    }
+
+
+    /* ── Publicação: o bot faz os passos que antes eram manuais ── */
+    if (pathname === '/api/publish/start' && m === 'POST') {
+      const { token: ghTok, conn } = await connToken(env, 'github');
+      const { token: cfTok } = await connToken(env, 'cloudflare');
+      if (!conn.repo) throw new HttpError(409, 'Informe o repositório (dono/nome) ao conectar o GitHub.');
+      const accs = await cloudflareAccounts(cfTok, fetcher);
+      if (accs.length !== 1) throw new HttpError(409, `O token da Cloudflare enxerga ${accs.length} contas; restrinja o token a uma conta.`);
+      await putGithubSecret(ghTok, conn.repo, 'CLOUDFLARE_API_TOKEN', cfTok, fetcher);
+      await putGithubSecret(ghTok, conn.repo, 'CLOUDFLARE_ACCOUNT_ID', accs[0]!.id, fetcher);
+      const since = Date.now();
+      await dispatchWorkflow(ghTok, conn.repo, DEPLOY_FILE, 'main', fetcher);
+      return json({ started: true, since });
+    }
+    if (pathname === '/api/publish/status' && m === 'GET') {
+      const { token, conn } = await connToken(env, 'github');
+      return json(await latestRun(token, conn.repo ?? '', DEPLOY_FILE, Number(new URL(req.url).searchParams.get('since')) || 0, fetcher));
+    }
+    if (pathname === '/api/publish/finish' && m === 'POST') {
+      const { token: cfTok } = await connToken(env, 'cloudflare');
+      const accs = await cloudflareAccounts(cfTok, fetcher);
+      if (accs.length !== 1) throw new HttpError(409, 'Token da Cloudflare deve enxergar uma única conta.');
+      const url = await workersUrl(cfTok, accs[0]!.id, SCRIPT, fetcher);
+      const ref = new URL(env.SUPABASE_URL ?? 'http://x').hostname.split('.')[0]!;
+      let done = false;
+      for (const acc of (await listAccounts(env)).filter((a) => a.status === 'active')) {
+        const api = await client(env, acc.id, fetcher);
+        if ((await api.projects()).some((p) => p.ref === ref)) { await setSupabaseAuthUrl((await unseal((await env.VAULT.get(secretKey(acc.id)))!, requireVault(env), acc.id)), ref, url, fetcher); done = true; break; }
+      }
+      if (!done) throw new HttpError(409, 'Nenhuma conta Supabase conectada contém o projeto de login do bot.');
+      return json({ url, dashboardUrl: `https://dash.cloudflare.com/${accs[0]!.id}/workers/services/view/${SCRIPT}/production`, supabaseUrlsConfigured: true });
     }
 
     return json({ error: 'not_found' }, 404);
