@@ -11,7 +11,7 @@ const memKV = (): KV & { store: Map<string, string> } => {
     list: async ({ prefix }) => ({ keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })) }) };
 };
 const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
-const TOK_A = 'sbp_' + 'a'.repeat(40), TOK_B = 'sbp_' + 'b'.repeat(40);
+const TOK_A = 'sbp_' + 'a'.repeat(40), TOK_B = 'sbp_' + 'b'.repeat(40), TOK_C = 'sbp_' + 'c'.repeat(40), TOK_D = 'sbp_' + 'd'.repeat(40);
 const jwt = (aal: string) => `h.${btoa(JSON.stringify({ aal })).replace(/=+$/, '')}.s`;
 const OWNER = jwt('aal2'), OWNER_AAL1 = jwt('aal1'), STRANGER = jwt('aal2') + 'x';
 const REF = 'a'.repeat(20);
@@ -39,6 +39,9 @@ const fakeSupabase: typeof fetch = async (input, init) => {
     [`Bearer ${TOK_A}`]: { orgs: [{ id: 'o1', name: 'Pessoal' }], projects: [{ id: REF, name: 'barberflow', region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'o1' }, { id: 'auth', name: 'login', region: 'sa-east-1', status: 'INACTIVE', organization_id: 'o1' }, { id: 'refA2', name: 'old', region: 'sa-east-1', status: 'INACTIVE', organization_id: 'o1' }] },
     [`Bearer ${TOK_B}`]: { orgs: [{ id: 'o2', name: 'Cliente' }], projects: [] },
   };
+  const miss = (p: string) => new Response(JSON.stringify({ message: `Missing required permission(s): ${p}`, error: { missing_permissions: [p] } }), { status: 403 });
+  if (auth === `Bearer ${TOK_C}`) return url.endsWith('/organizations') ? miss('organizations_read') : new Response(JSON.stringify([]));
+  if (auth === `Bearer ${TOK_D}`) return url.endsWith('/projects') ? miss('projects_read') : new Response('[]');
   const d = data[auth ?? ''];
   if (!d) return new Response('{}', { status: 401 });
   return new Response(JSON.stringify(url.endsWith('/organizations') ? d.orgs : d.projects));
@@ -164,6 +167,16 @@ describe('Supabase multi-conta', () => {
     expect(AUDITS.every((a) => a.p_org === 'org1')).toBe(true);
     expect(JSON.stringify(AUDITS)).not.toContain('sbp_');
     expect(AUDITS[1]!.p_result).toBe('error');
+  });
+
+  it('token sem organizations_read funciona; sem projects_read diz exatamente o que falta', async () => {
+    const e = env();
+    const ok = await call(e, '/api/supabase/accounts', 'POST', { label: 'C', token: `"${TOK_C}" `, projectLimit: 2 });
+    expect(ok.status).toBe(201);
+    expect(((await ok.json()) as SupabaseAccount).organizations).toEqual([]);
+    const bad = await call(e, '/api/supabase/accounts', 'POST', { label: 'D', token: TOK_D, projectLimit: 2 });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toContain('projects_read');
   });
 
   it('sugere a conta com vaga', () => {

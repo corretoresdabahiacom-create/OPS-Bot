@@ -7,6 +7,30 @@ export { MIGRATIONS } from './migrations.generated';
 export const SUPABASE_API = 'https://api.supabase.com';
 export const isSupabasePat = (t: string) => /^sbp_[A-Za-z0-9_]{20,}$/.test(t.trim());
 
+/** Token válido, mas sem alguma permissão (token com escopo restrito). */
+export class PermissionError extends Error {
+  constructor(public missing: string[], public status: number) {
+    super(`O token do Supabase não tem a(s) permissão(ões): ${missing.join(', ')}. Em Account → Access Tokens, gere um token com essas permissões marcadas (ou acesso total) e cole de novo.`);
+  }
+}
+/** Lê a resposta 401/403 do Supabase e devolve o erro mais claro possível. */
+async function denied(r: Response): Promise<Error> {
+  const raw = await r.text().catch(() => '');
+  try {
+    const j = JSON.parse(raw) as { error?: { missing_permissions?: string[] } };
+    if (j.error?.missing_permissions?.length) return new PermissionError(j.error.missing_permissions, r.status);
+  } catch { /* não é JSON */ }
+  const body = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160);
+  return new Error(`Supabase recusou o token (HTTP ${r.status})${body ? `: ${body}` : ''}. Gere um token novo em Account → Access Tokens e cole inteiro, começando por sbp_.`);
+}
+/** Organizações são só informativas: sem a permissão organizations_read o bot segue sem elas. */
+export async function safeOrganizations(api: { organizations(): Promise<{ id: string; name: string }[]> }) {
+  try { return await api.organizations(); } catch (e) {
+    if (e instanceof PermissionError && e.missing.every((m) => m === 'organizations_read')) return [];
+    throw e;
+  }
+}
+
 /** Cliente mínimo da Supabase Management API. O token só existe dentro do backend. */
 export class SupabaseManagement {
   private fetcher: typeof fetch;
@@ -16,10 +40,7 @@ export class SupabaseManagement {
   }
   private async get<T>(path: string): Promise<T> {
     const r = await this.fetcher(`${SUPABASE_API}${path}`, { headers: { authorization: `Bearer ${this.token}`, 'user-agent': 'uob-bot/1.0', accept: 'application/json' } });
-    if (r.status === 401 || r.status === 403) {
-      const body = (await r.text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160);
-      throw new Error(`Supabase recusou o token (HTTP ${r.status})${body ? `: ${body}` : ''}. Gere um token novo em Account → Access Tokens (sem restrição de escopo) e cole inteiro, começando por sbp_.`);
-    }
+    if (r.status === 401 || r.status === 403) throw await denied(r);
     if (!r.ok) throw new Error(`Supabase API ${r.status}`);
     return r.json() as Promise<T>;
   }
@@ -32,7 +53,7 @@ export class SupabaseManagement {
     const r = await this.fetcher(`${SUPABASE_API}/v1/projects/${encodeURIComponent(ref)}/database/query`, {
       method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json', 'user-agent': 'uob-bot/1.0' }, body: JSON.stringify({ query: sql }),
     });
-    if (r.status === 401 || r.status === 403) throw new Error('Token Supabase sem permissão neste projeto.');
+    if (r.status === 401 || r.status === 403) throw await denied(r);
     if (!r.ok) throw new Error(`Supabase rejeitou o SQL (${r.status}): ${(await r.text()).slice(0, 400)}`);
     const j = await r.json();
     return Array.isArray(j) ? (j as Record<string, unknown>[]) : [];

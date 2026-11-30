@@ -1,6 +1,6 @@
 import type { AutonomyMode, Operation, PolicyRule, ProjectBinding, ProviderConnection, SupabaseAccount } from '@uob/contracts';
 import { evaluate, redact, seal, unseal, validateCommand } from '@uob/security';
-import { MIGRATIONS, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
+import { MIGRATIONS, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 
 export interface KV {
   get(key: string): Promise<string | null>;
@@ -84,7 +84,7 @@ const occupies = (status: string) => !/PAUSED|REMOVED|INACTIVE/i.test(status);
 async function refresh(env: Env, acc: SupabaseAccount, fetcher: typeof fetch): Promise<SupabaseAccount> {
   try {
     const api = await client(env, acc.id, fetcher);
-    const [orgs, projects] = await Promise.all([api.organizations(), api.projects()]);
+    const [orgs, projects] = await Promise.all([safeOrganizations(api), api.projects()]);
     acc = { ...acc, status: 'active', organizations: orgs.map((o) => o.name), projectCount: projects.filter((p) => occupies(p.status)).length, lastCheckedAt: Date.now() };
   } catch (e) {
     if (e instanceof HttpError) throw e;
@@ -139,7 +139,7 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       if (!isSupabasePat(b.token)) throw new HttpError(400, 'Token inválido: use um Personal Access Token (sbp_…).');
       const limit = Math.max(1, Math.min(100, Math.floor(Number(b.projectLimit) || 2)));
       const api = new SupabaseManagement(b.token.trim(), fetcher);
-      const [orgs, projects] = await Promise.all([api.organizations(), api.projects()]); // valida antes de guardar
+      const [orgs, projects] = await Promise.all([safeOrganizations(api), api.projects()]); // valida antes de guardar
       const id = crypto.randomUUID();
       await env.VAULT.put(secretKey(id), await seal(b.token.trim(), requireVault(env), id));
       const acc: SupabaseAccount = { id, label, authMethod: 'pat', projectLimit: limit, organizations: orgs.map((o) => o.name),
