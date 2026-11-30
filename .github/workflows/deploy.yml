@@ -27,7 +27,7 @@ jobs:
           exit $c
       - name: Publicar
         if: env.SKIP != '1'
-        run: npx wrangler deploy --var ENVIRONMENT:production
+        run: npx wrangler deploy --config wrangler.toml
       - name: Chave do cofre (uma vez)
         if: env.SKIP != '1'
         run: node scripts/cf-secret.mjs

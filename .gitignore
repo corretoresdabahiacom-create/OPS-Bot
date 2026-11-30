@@ -7,3 +7,4 @@ dist
 .dev.vars
 .ultima-atualizacao
 iniciar.bat.new
+!.env.production

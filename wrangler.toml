@@ -11,7 +11,7 @@ run_worker_first = ["/api/*", "/health"]
 
 # Valores públicos (Auth do próprio OPS Bot). Nada secreto aqui.
 [vars]
-ENVIRONMENT = "development"
+ENVIRONMENT = "production"
 SUPABASE_URL = "https://zjpobvbrbozgzpudftwh.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Lj_Q82LnfmwH23xpisU3Kw_gX9WWP-n"
 

@@ -18,6 +18,6 @@ const run = (name, args, cwd) => {
   p.on('exit', (c) => console.log(`[${name}] encerrou (${c})`));
   return p;
 };
-const api = run('api', ['wrangler', 'dev', '--port', '8787'], '.');
+const api = run('api', ['wrangler', 'dev', '--port', '8787', '--var', 'ENVIRONMENT:development'], '.');
 const web = run('web', ['vite'], 'apps/web');
 process.on('SIGINT', () => { api.kill(); web.kill(); process.exit(0); });
