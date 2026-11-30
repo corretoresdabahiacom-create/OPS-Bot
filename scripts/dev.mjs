@@ -2,9 +2,11 @@
 import { existsSync, writeFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-if (!existsSync('apps/api/.dev.vars')) {
-  writeFileSync('apps/api/.dev.vars', `VAULT_KEY=${randomBytes(32).toString('base64')}\n`);
-  console.log('[setup] VAULT_KEY gerada em apps/api/.dev.vars (local, não versionado).');
+// A config do Worker foi para a raiz: reaproveita a chave local antiga (os dados locais antigos precisam ser recadastrados).
+if (!existsSync('.dev.vars') && existsSync('apps/api/.dev.vars')) { copyFileSync('apps/api/.dev.vars', '.dev.vars'); console.log('[setup] .dev.vars movido para a raiz.'); }
+if (!existsSync('.dev.vars')) {
+  writeFileSync('.dev.vars', `VAULT_KEY=${randomBytes(32).toString('base64')}\n`);
+  console.log('[setup] VAULT_KEY gerada em .dev.vars (local, não versionado).');
 }
 if (!existsSync('apps/web/.env.local')) { copyFileSync('apps/web/.env.example', 'apps/web/.env.local'); console.log('[setup] apps/web/.env.local criado.'); }
 // O Worker exige a pasta de estáticos; em dev o painel vem do Vite, então basta existir.
@@ -16,6 +18,6 @@ const run = (name, args, cwd) => {
   p.on('exit', (c) => console.log(`[${name}] encerrou (${c})`));
   return p;
 };
-const api = run('api', ['wrangler', 'dev', '--port', '8787'], 'apps/api');
+const api = run('api', ['wrangler', 'dev', '--port', '8787'], '.');
 const web = run('web', ['vite'], 'apps/web');
 process.on('SIGINT', () => { api.kill(); web.kill(); process.exit(0); });

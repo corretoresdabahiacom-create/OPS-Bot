@@ -27,7 +27,6 @@ jobs:
           exit $c
       - name: Publicar
         if: env.SKIP != '1'
-        working-directory: apps/api
         run: npx wrangler deploy --var ENVIRONMENT:production
       - name: Chave do cofre (uma vez)
         if: env.SKIP != '1'

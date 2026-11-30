@@ -110,7 +110,7 @@ async function cfAccount(token: string, wanted: string | undefined, fetcher: typ
   if (accs.length !== 1) throw new HttpError(409, `O token da Cloudflare enxerga ${accs.length} contas: escolha uma.`);
   return accs[0]!.id;
 }
-const DEPLOY_FILE = 'deploy.yml', SCRIPT = 'uob-api';
+const DEPLOY_FILE = 'deploy.yml', SCRIPT = 'ops-bot';
 
 export async function handle(req: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
   const { pathname } = new URL(req.url);

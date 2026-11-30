@@ -1,10 +1,10 @@
-name = "uob-api"
-main = "src/index.ts"
+name = "ops-bot"
+main = "apps/api/src/index.ts"
 compatibility_date = "2026-11-01"
 
-# Um único Worker serve o painel (estáticos) e a API. Sem CORS, sem segundo serviço.
+# Um único Worker (nome "ops-bot", config na raiz para o deploy do painel e do GitHub Actions) serve o painel (estáticos) e a API. Sem CORS, sem segundo serviço.
 [assets]
-directory = "../web/dist"
+directory = "apps/web/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*", "/health"]
@@ -15,9 +15,9 @@ ENVIRONMENT = "development"
 SUPABASE_URL = "https://zjpobvbrbozgzpudftwh.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Lj_Q82LnfmwH23xpisU3Kw_gX9WWP-n"
 
-# Cofre (metadados + tokens cifrados AES-256-GCM). Local: simulado. Produção: o id é preenchido por scripts/cf-prepare.mjs.
+# Cofre (metadados + tokens cifrados AES-256-GCM). Sem "id": a Cloudflare cria o KV sozinha no 1º deploy
+# (provisionamento automático) e, localmente, o wrangler simula.
 [[kv_namespaces]]
 binding = "VAULT"
-id = "00000000000000000000000000000000"
 
 # Secrets (nunca no repositório): VAULT_KEY (gerado e guardado no Cloudflare no 1º deploy).

@@ -21,7 +21,9 @@ const nss = await cf(`/accounts/${account}/storage/kv/namespaces?per_page=100`);
 let ns = nss.find((n) => n.title === 'uob-vault');
 if (!ns) ns = await cf(`/accounts/${account}/storage/kv/namespaces`, { method: 'POST', body: JSON.stringify({ title: 'uob-vault' }) });
 
-const f = 'apps/api/wrangler.toml';
-writeFileSync(f, readFileSync(f, 'utf8').replace(/id = "0{32}"/, `id = "${ns.id}"`));
+const f = 'wrangler.toml';
+let toml = readFileSync(f, 'utf8');
+toml = /binding = "VAULT"\s*\nid = "[0-9a-f]{32}"/.test(toml) ? toml.replace(/(binding = "VAULT"\s*\nid = ")[0-9a-f]{32}"/, `$1${ns.id}"`) : toml.replace('binding = "VAULT"', `binding = "VAULT"\nid = "${ns.id}"`);
+writeFileSync(f, toml);
 
 console.log(`pronto: conta ${account}, KV ${ns.id}`);

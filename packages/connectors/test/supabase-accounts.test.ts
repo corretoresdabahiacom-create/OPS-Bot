@@ -138,7 +138,7 @@ describe('Supabase multi-conta', () => {
     const run = await (await call(e, `/api/publish/status?since=${st.since}`)).json() as { status: string; conclusion: string };
     expect(run).toMatchObject({ status: 'completed', conclusion: 'success' });
     const f = await (await call(e, '/api/publish/finish', 'POST')).json() as { url: string };
-    expect(f.url).toBe('https://uob-api.meu.workers.dev');
+    expect(f.url).toBe('https://ops-bot.meu.workers.dev');
     expect(AUTHPATCH[0]!.site_url).toBe(f.url);
     expect(AUTHPATCH[0]!.uri_allow_list).toContain('https://antigo.com'); // preserva o que já existia
     expect((await call(e, '/api/publish/start', 'POST', undefined, OWNER_AAL1)).status).toBe(403);
