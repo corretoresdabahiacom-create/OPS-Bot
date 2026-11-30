@@ -135,7 +135,8 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       const b = await body<{ label: string; token: string; projectLimit: number }>(req);
       const label = String(b.label ?? '').trim().slice(0, 60);
       if (!label) throw new HttpError(400, 'Informe um nome para a conta.');
-      if (!isSupabasePat(b.token ?? '')) throw new HttpError(400, 'Token inválido: use um Personal Access Token (sbp_…).');
+      b.token = String(b.token ?? '').trim().replace(/^["']|["']$/g, '');
+      if (!isSupabasePat(b.token)) throw new HttpError(400, 'Token inválido: use um Personal Access Token (sbp_…).');
       const limit = Math.max(1, Math.min(100, Math.floor(Number(b.projectLimit) || 2)));
       const api = new SupabaseManagement(b.token.trim(), fetcher);
       const [orgs, projects] = await Promise.all([api.organizations(), api.projects()]); // valida antes de guardar

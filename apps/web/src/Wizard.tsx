@@ -93,7 +93,7 @@ export default function Wizard() {
         <ol className="list-decimal ml-4 space-y-1 text-slate-400">
           <li>Entre (ou crie conta) em <Link href="https://supabase.com/dashboard">supabase.com/dashboard</Link> com o e-mail do projeto.</li>
           <li>Abra <Link href="https://supabase.com/dashboard/account/tokens">Account → Access Tokens</Link> e clique em <b>Generate new token</b>.</li>
-          <li>Cole o token abaixo. Ele é validado, cifrado e nunca volta ao navegador.</li>
+          <li>Copie o token <b>inteiro</b> (começa com <b>sbp_</b>), sem restrição de escopo, e cole abaixo. Ele é validado, cifrado e nunca volta ao navegador.</li>
         </ol>
         <div className="grid md:grid-cols-4 gap-3 items-end">
           <label className="flex flex-col gap-1">Nome<input value={sbForm.label} placeholder="Conta OPS Bot" onChange={(e) => setSbForm({ ...sbForm, label: e.target.value })} /></label>
