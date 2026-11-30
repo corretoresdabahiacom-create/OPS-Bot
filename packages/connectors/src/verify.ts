@@ -8,7 +8,7 @@ export async function verifyGithub(token: string, repo: string | undefined, f: t
   if (!u.ok) return fail(`GitHub respondeu ${u.status}.`);
   const user = (await u.json()) as { login?: string };
   const details = [`Usuário: ${user.login ?? '?'}`]; const warnings: string[] = [];
-  if (/^(ghp|gho)_/.test(token)) warnings.push('Token clássico tem acesso amplo: prefira um token fine-grained restrito a este repositório.');
+  if (/^(ghp|gho)_/.test(token)) warnings.push('Token clássico tem acesso amplo. Funciona, mas quando puder troque por um token fine-grained restrito a este repositório.');
   if (repo) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return fail('Repositório inválido: use dono/nome.');
     const r = await f(`https://api.github.com/repos/${repo}`, { headers: h });

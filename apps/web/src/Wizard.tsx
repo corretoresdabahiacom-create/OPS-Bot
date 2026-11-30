@@ -87,7 +87,8 @@ export default function Wizard() {
           <div className="font-mono text-xs text-slate-400 mt-1">Você só cria as contas e autoriza as permissões. O bot valida, cifra e configura o resto.</div></div>
         <div className="font-mono text-xs text-neon">{done}/{total} concluídos</div>
       </section>
-      {msg && <p className={`font-mono text-sm ${msg.ok ? 'text-acid' : 'text-alert'}`}>{msg.ok ? '✓' : '✕'} {msg.text}</p>}
+      {msg && <div role="alert" className={`fixed bottom-4 right-4 left-4 md:left-auto md:max-w-xl z-50 glass rounded-xl p-4 font-mono text-sm border ${msg.ok ? 'text-acid border-acid/40' : 'text-alert border-alert/50'}`}>
+        <div className="flex justify-between gap-4"><span>{msg.ok ? '✓' : '✕'} {msg.text}</span><button onClick={() => setMsg(null)} className="text-slate-400">fechar</button></div></div>}
 
       <Step n={1} done={active.length > 0} title="Supabase — conta e permissão">
         <ol className="list-decimal ml-4 space-y-1 text-slate-400">
