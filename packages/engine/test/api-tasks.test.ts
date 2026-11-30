@@ -137,3 +137,53 @@ describe('chat / orquestrador', () => {
     expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(429);
   });
 });
+
+import { readFileSync } from 'node:fs';
+import { RUNNER_YML } from '../../../apps/api/src/tools';
+import { GitHubActionsRunner, jobTag } from '@uob/connectors';
+
+describe('Fase 7 — runner isolado', () => {
+  it('o runner embutido no Worker é idêntico ao arquivo do repositório, sem segredos e com permissões mínimas', () => {
+    const file = readFileSync('.github/workflows/runner.yml', 'utf8');
+    expect(RUNNER_YML).toBe(file);
+    expect(file).not.toMatch(/secrets\./); expect(file).toMatch(/contents: read/); expect(file).toMatch(/timeout-minutes: 15/); expect(file).toMatch(/persist-credentials: false/);
+    expect(file.split('run: |')[1]).not.toContain('${{'); // entradas só chegam ao shell via env, nunca interpoladas
+  });
+  const mkRunner = (state: { runs: { id: number; status: string; conclusion: string | null; html_url: string; display_title: string }[]; dispatched: unknown[]; installed?: number }) => {
+    const f: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/workflows/runner.yml/dispatches')) { state.dispatched.push(JSON.parse(String(init!.body))); return new Response(null, { status: 204 }); }
+      if (url.includes('/workflows/runner.yml/runs')) return new Response(JSON.stringify({ workflow_runs: state.runs }));
+      if (url.includes('/actions/runs/7/jobs')) return new Response(JSON.stringify({ jobs: [{ id: 99 }] }));
+      if (url.includes('/actions/jobs/99/logs')) return new Response(`2026-11-30T10:00:00.1234567Z npm test\n2026-11-30T10:00:01.0000000Z token=ghp_${'q'.repeat(36)}\nFAIL algo\n`);
+      return new Response('{}', { status: 404 });
+    };
+    return new GitHubActionsRunner('t', f);
+  };
+  const job = { id: 'task1:s1', repo: 'd/r', recipe: 'test' as const, ref: 'feat/x' };
+  it('dispara só receitas fixas, localiza a execução pelo id da tarefa e devolve o log sem segredos', async () => {
+    const st = { runs: [{ id: 7, status: 'completed', conclusion: 'failure', html_url: 'u', display_title: `runner ${jobTag(job.id)}` }], dispatched: [] as unknown[] };
+    const r = mkRunner(st);
+    await r.start(job);
+    expect(st.dispatched[0]).toEqual({ ref: 'main', inputs: { job_id: jobTag(job.id), recipe: 'test', script: '', ref: 'feat/x' } });
+    expect(await r.status(job)).toEqual({ state: 'done', conclusion: 'failure', url: 'u' });
+    const log = await r.logs(job);
+    expect(log).toContain('FAIL algo'); expect(log).not.toContain('ghp_'); expect(log).not.toMatch(/^2026-/m);
+    expect(await mkRunner({ runs: [], dispatched: [] }).status(job)).toEqual({ state: 'absent' });
+  });
+  it('repositório sem runner dá instrução clara; tarefas distintas não se confundem', async () => {
+    const f: typeof fetch = async () => new Response('{}', { status: 404 });
+    await expect(new GitHubActionsRunner('t', f).start(job)).rejects.toThrow(/github\.runner\.install/);
+    const st = { runs: [{ id: 7, status: 'in_progress', conclusion: null, html_url: 'u', display_title: 'runner outraTarefa' }], dispatched: [] as unknown[] };
+    expect((await mkRunner(st).status(job)).state).toBe('absent');
+  });
+  it('ferramenta valida entradas: ref, receita e script', async () => {
+    const w = world(); await w.ready();
+    const bad = async (params: unknown) => (await w.post('/api/tasks', { title: 't', steps: [{ id: 'a', tool: 'runner.run', params }] })).status;
+    expect(await bad({ repo: 'd/r', ref: 'main', recipe: 'rm -rf /' })).toBe(400);
+    expect(await bad({ repo: 'd/r', ref: 'main', recipe: 'script', script: 'a; curl x' })).toBe(400);
+    expect(await bad({ repo: 'd/r', ref: '../x', recipe: 'test' })).toBe(400);
+    expect(await bad({ repo: 'd/r', ref: 'main', recipe: 'test' })).toBe(201);
+    expect((await w.post('/api/tasks', { title: 't', steps: [{ id: 'a', tool: 'github.runner.install', params: { repo: 'd/r', branch: 'main' } }] })).status).toBe(400);
+  });
+});

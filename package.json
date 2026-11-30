@@ -12,7 +12,7 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev:web": "npm run dev -w @uob/web",
-    "gen:migrations": "node scripts/gen-migrations.mjs"
+    "gen:migrations": "node scripts/gen-migrations.mjs && node scripts/gen-runner.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

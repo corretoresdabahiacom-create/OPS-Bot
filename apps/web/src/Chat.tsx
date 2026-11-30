@@ -101,7 +101,7 @@ export function Tasks() {
     <div className="space-y-4 max-w-3xl">
       {sys && <section className="glass rounded-2xl p-4 font-mono text-xs flex flex-wrap items-center gap-3 border border-white/10">
         <span>Motor: <b className={sys.state === 'ACTIVE' ? 'text-acid' : 'text-red-400'}>{sys.state === 'ACTIVE' ? 'ativo' : 'PAUSADO'}</b></span>
-        <button onClick={() => set({ state: sys.state === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' })} className="px-3 py-1.5 rounded-lg border border-red-400/40 text-red-400">{sys.state === 'ACTIVE' ? '⏻ Pausar tudo' : 'Reativar'}</button>
+        <button onClick={() => set({ state: sys.state === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' })} className="px-3 py-1.5 rounded-lg border border-red-400/40 text-red-400">{sys.state === 'ACTIVE' ? '■ Pausar tudo' : '▶ Reativar'}</button>
         <span className="text-slate-500">Modo: {sys.mode === 'conservative' ? 'conservador (toda alteração pede aprovação)' : 'avançado'}</span>
       </section>}
       {err && <div className="font-mono text-xs text-red-400">{err}</div>}

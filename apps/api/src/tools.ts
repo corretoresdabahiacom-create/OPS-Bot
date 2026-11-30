@@ -1,5 +1,6 @@
+import { RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
-import { MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, workersUrl } from '@uob/connectors';
+import { GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, workersUrl } from '@uob/connectors';
 
 /** Portas para credenciais: o motor nunca vê tokens; cada ferramenta pede só o que precisa, decifrado em memória. */
 export interface Ports {
@@ -21,6 +22,9 @@ const badPath = (p: unknown) => {
 const first = (...e: (string | null)[]) => e.find(Boolean) ?? null;
 const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, '')), (c) => c.charCodeAt(0)));
+
+const jobOf = (p: Record<string, unknown>, key: string) => ({ id: key, repo: String(p.repo), recipe: p.recipe as Recipe, script: p.script ? String(p.script) : undefined, ref: String(p.ref) });
+export const RUNNER_YML = RUNNER_SOURCE;
 
 export function buildTools(ports: Ports): Registry {
   const gh = async (path: string, init: RequestInit = {}) => {
@@ -95,6 +99,37 @@ export function buildTools(ports: Ports): Registry {
         return { state: 'done', result: { conclusion: run.conclusion, run: run.url } };
       },
       verify: async (_p, r) => (r as { conclusion?: string }).conclusion === 'success' }),
+
+    T({ id: 'runner.run', label: 'Rodar testes/build em runner isolado', kind: 'test.run', provider: 'github', environment: 'development', params: `repo, ref (branch), recipe (${RECIPES.join('|')}), script? (se recipe=script)`, maxWaitMs: 17 * 60_000, timeoutMs: 40_000,
+      validate: (p) => first(badRepo(p), badBranch(p.ref), RECIPES.includes(p.recipe as Recipe) ? null : `recipe inválida (${RECIPES.join(', ')})`, p.recipe === 'script' && !/^[\w:-]{1,40}$/.test(String(p.script ?? '')) ? 'script inválido' : null),
+      resource: (p) => `${p.repo}@${p.ref}: ${p.recipe}${p.recipe === 'script' ? ` ${p.script}` : ''}`,
+      run: async (p, s) => {
+        const rn = new GitHubActionsRunner(await ports.github(), ports.fetcher); const job = jobOf(p, s.key);
+        await rn.start(job);
+        for (let i = 0; i < 4; i++) { if ((await rn.status(job)).state !== 'absent') break; await new Promise((r) => setTimeout(r, 1500)); }
+        return { started: true };
+      },
+      check: async (p, s) => {
+        const rn = new GitHubActionsRunner(await ports.github(), ports.fetcher); const job = jobOf(p, s.key);
+        const st = await rn.status(job);
+        if (st.state === 'absent') return Date.now() - s.startedAt < 90_000 ? { state: 'pending' } : { state: 'absent' }; // o run demora a aparecer: não redispara cedo
+        if (st.state === 'running') return { state: 'pending' };
+        const tail = await rn.logs(job);
+        if (st.conclusion !== 'success') throw new Error(`O runner terminou com "${st.conclusion}" (${st.url}). Fim do log:\n${tail.slice(-1200)}`);
+        return { state: 'done', result: { conclusion: 'success', run: st.url, logTail: tail.slice(-800) } };
+      },
+      verify: async (_p, r) => (r as { conclusion?: string }).conclusion === 'success' }),
+
+    T({ id: 'github.runner.install', label: 'Instalar o runner no repositório (em branch)', kind: 'config.prod', provider: 'github', environment: 'production', params: 'repo, branch',
+      validate: (p) => first(badRepo(p), badBranch(p.branch), ['main', 'master'].includes(String(p.branch)) ? 'use uma branch e abra PR' : null), resource: (p) => `${p.repo}#${p.branch}:.github/workflows/${RUNNER_FILE}`,
+      run: async (p) => {
+        const path = `/repos/${p.repo}/contents/.github/workflows/${RUNNER_FILE}`;
+        const cur = await gh(`${path}?ref=${encodeURIComponent(String(p.branch))}`); const sha = cur.ok ? ((await cur.json()) as { sha: string }).sha : undefined;
+        await ok(await gh(path, { method: 'PUT', body: JSON.stringify({ message: 'chore: runner isolado do OPS Bot', content: b64(RUNNER_YML), branch: p.branch, ...(sha ? { sha } : {}) }) }), 'gravar o runner');
+        return { installed: RUNNER_FILE };
+      },
+      check: async (p) => { const r = await fileText(String(p.repo), `.github/workflows/${RUNNER_FILE}`, String(p.branch)); return r?.text === RUNNER_YML ? { state: 'done', result: { installed: RUNNER_FILE } } : { state: 'absent' }; },
+      verify: async (p) => (await fileText(String(p.repo), `.github/workflows/${RUNNER_FILE}`, String(p.branch)))?.text === RUNNER_YML }),
 
     T({ id: 'supabase.migrations.status', label: 'Ver migrations', kind: 'read', provider: 'supabase', environment: 'production', params: 'projectRef',
       validate: (p) => (REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido'), resource: (p) => String(p.projectRef),

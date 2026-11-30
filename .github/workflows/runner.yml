@@ -1,0 +1,42 @@
+# Runner isolado do OPS Bot: roda uma "receita" fixa em uma VM efêmera (destruída ao fim), sem segredos e com token somente-leitura.
+name: runner
+run-name: runner ${{ inputs.job_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      job_id: { description: 'Identificador da tarefa', required: true }
+      recipe: { description: 'install | test | build | typecheck | script', required: true }
+      script: { description: 'Nome do npm script (recipe=script)', required: false, default: '' }
+      ref: { description: 'Branch a verificar', required: true }
+permissions:
+  contents: read
+concurrency:
+  group: runner-${{ inputs.job_id }}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Executar receita
+        env:
+          RECIPE: ${{ inputs.recipe }}
+          SCRIPT: ${{ inputs.script }}
+        run: |
+          set -euo pipefail
+          case "$RECIPE" in
+            install) npm ci ;;
+            test) npm ci && npm test ;;
+            build) npm ci && npm run build ;;
+            typecheck) npm ci && npm run typecheck ;;
+            script)
+              [[ "$SCRIPT" =~ ^[A-Za-z0-9:_-]{1,40}$ ]] || { echo "nome de script invalido"; exit 2; }
+              npm ci && npm run "$SCRIPT" ;;
+            *) echo "receita invalida"; exit 2 ;;
+          esac

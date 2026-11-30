@@ -30,3 +30,10 @@ Pacote `@uob/engine` + `apps/api/src/tools.ts`.
 ## Fase 8 — Orquestrador (1ª versão: chat)
 `POST /api/chat`: Claude (`claude-sonnet-5-5`, chave no cofre) → JSON `{reply, plan}` → validação tipada (1 reparo automático) → tarefa no motor. O modelo não aprova nada nem altera políticas; só enxerga o contexto (contas/projetos) e a lista de ferramentas. Limite de 200 mensagens/dia.
 - **Falta**: agentes especializados separados, auditor independente, memória/resumos, seleção de modelo por custo.
+
+## Fase 7 — Runners isolados (parcial)
+- `RunnerProvider` (conectores) independente de provedor; implementação inicial **GitHub Actions** (`.github/workflows/runner.yml`).
+- Ferramenta `runner.run` (R2, com aprovação): receitas **fixas** `install|test|build|typecheck|script <nome>`; o bot nunca envia comando livre. Entradas chegam ao shell só por variáveis de ambiente (sem injeção). Devolve conclusão, link e fim do log sem segredos.
+- Isolamento: VM nova por execução (destruída ao fim), sem segredos do repositório, `contents: read`, sem credenciais persistidas, timeout 15 min, uma tarefa por run (id no título), nenhum acesso ao ambiente do bot.
+- `github.runner.install` (R3): grava o runner em uma branch de outro repositório (depois, PR + merge pelo dono).
+- **Falta/limites**: allowlist de rede e limites de CPU/memória não são configuráveis em runners hospedados (fixos do GitHub); artefatos ainda não são devolvidos (só log); execução de migrations autorizadas por runner; runner Cloudflare Containers; **LEA (serviço no Windows) segue pendente**.
