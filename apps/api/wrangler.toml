@@ -2,17 +2,22 @@ name = "uob-api"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
+# Um único Worker serve o painel (estáticos) e a API. Sem CORS, sem segundo serviço.
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/health"]
+
 # Valores públicos (Auth do próprio OPS Bot). Nada secreto aqui.
 [vars]
 ENVIRONMENT = "development"
 SUPABASE_URL = "https://zjpobvbrbozgzpudftwh.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Lj_Q82LnfmwH23xpisU3Kw_gX9WWP-n"
 
-# Cofre (metadados + tokens cifrados AES-256-GCM). Em `wrangler dev` roda local, sem conta Cloudflare.
-# Produção: npx wrangler kv namespace create VAULT e troque o id.
+# Cofre (metadados + tokens cifrados AES-256-GCM). Local: simulado. Produção: o id é preenchido por scripts/cf-prepare.mjs.
 [[kv_namespaces]]
 binding = "VAULT"
 id = "00000000000000000000000000000000"
 
-# Secrets (nunca no repositório): VAULT_KEY (32 bytes base64), CONSTITUTION_HASH.
-# Local: criado automaticamente em apps/api/.dev.vars por `npm run dev`.
+# Secrets (nunca no repositório): VAULT_KEY (gerado e guardado no Cloudflare no 1º deploy).

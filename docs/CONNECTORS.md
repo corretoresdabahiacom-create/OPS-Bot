@@ -31,3 +31,9 @@ O dono só **cria conta e autoriza permissão**; o bot faz o resto:
 A API não usa mais chave manual: exige **sessão Supabase válida + MFA (aal2) + papel owner** (verificado sob RLS).
 Endpoints: `GET/POST /api/supabase/accounts/:id/migrations`, `GET/POST /api/connections/{github|cloudflare}`, `DELETE /api/connections/:id`.
 Teste de integração com Postgres real: `UOB_TEST_PG="-h /tmp -p 5544 -U pgu" npm test`.
+
+## Hospedagem na Cloudflare (sem rodar nada local)
+Um único Worker serve painel + API. A cada push em `main`, `.github/workflows/deploy.yml` testa, builda e publica.
+`scripts/cf-prepare.mjs` cria o KV `uob-vault` e o secret `VAULT_KEY` (uma única vez). Sem `CLOUDFLARE_API_TOKEN` o deploy é pulado.
+Segredos do GitHub necessários: `CLOUDFLARE_API_TOKEN` (modelo "Edit Cloudflare Workers" + permissão KV Edit) e, se o token enxergar mais de uma conta, `CLOUDFLARE_ACCOUNT_ID`.
+Depois do 1º deploy: no Supabase → Authentication → URL Configuration, coloque a URL `*.workers.dev` em Site URL / Redirect URLs.

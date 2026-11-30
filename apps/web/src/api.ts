@@ -1,5 +1,5 @@
 import { sb } from './supabase';
-export const API = (import.meta as unknown as { env: Record<string, string | undefined> }).env.VITE_API_URL ?? 'http://localhost:8787';
+export const API = (import.meta as unknown as { env: Record<string, string | undefined> }).env.VITE_API_URL ?? (location.hostname === 'localhost' ? 'http://localhost:8787' : '');
 
 /** Chamada à API do bot autenticada com a sessão (MFA) do próprio login. Nada de chave manual. */
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
