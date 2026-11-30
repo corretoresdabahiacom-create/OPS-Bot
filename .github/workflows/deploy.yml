@@ -19,7 +19,12 @@ jobs:
       - run: npm test
       - run: npm run build -w @uob/web
       - name: Preparar Cloudflare
-        run: node scripts/cf-prepare.mjs || { c=$?; [ $c = 78 ] && echo "::notice::Sem CLOUDFLARE_API_TOKEN: deploy pulado." && echo SKIP=1 >> $GITHUB_ENV || exit $c; }
+        run: |
+          set +e
+          node scripts/cf-prepare.mjs
+          c=$?
+          if [ $c = 78 ]; then echo "::notice::Sem CLOUDFLARE_API_TOKEN - deploy pulado."; echo SKIP=1 >> $GITHUB_ENV; exit 0; fi
+          exit $c
       - name: Publicar
         if: env.SKIP != '1'
         working-directory: apps/api
