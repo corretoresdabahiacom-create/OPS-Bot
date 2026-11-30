@@ -30,7 +30,8 @@ const fakeSupabase: typeof fetch = async (input, init) => {
   if (url.includes('/actions/secrets/') && init?.method === 'PUT') { PUTS.push(JSON.parse(String(init.body)).encrypted_value); return new Response(null, { status: 201 }); }
   if (url.includes('/dispatches')) return new Response(null, { status: 204 });
   if (url.includes('/workflows/deploy.yml/runs')) return new Response(JSON.stringify({ workflow_runs: [{ status: 'completed', conclusion: 'success', created_at: new Date().toISOString(), html_url: 'https://gh/run' }] }));
-  if (url.endsWith('/user/tokens/verify')) return new Response(JSON.stringify({ success: true, result: { status: 'active' } }));
+  if (url.endsWith('/user/tokens/verify')) return new Response(JSON.stringify(auth?.includes('ACCT') ? { success: false, result: null } : { success: true, result: { status: 'active' } }), { status: auth?.includes('ACCT') ? 401 : 200 });
+  if (url.endsWith('/accounts/acc1/tokens/verify')) return new Response(JSON.stringify({ success: true, result: { status: 'active' } }));
   if (url.endsWith('/v4/accounts')) return new Response(JSON.stringify({ success: true, result: [{ id: 'acc1', name: 'x' }] }));
   if (url.endsWith('/workers/subdomain')) return new Response(JSON.stringify({ success: true, result: { subdomain: 'meu' } }));
   if (url.includes('/config/auth')) { if (init?.method === 'PATCH') AUTHPATCH.push(JSON.parse(String(init.body))); return new Response(JSON.stringify({ uri_allow_list: 'https://antigo.com' })); }
@@ -177,6 +178,12 @@ describe('Supabase multi-conta', () => {
     const bad = await call(e, '/api/supabase/accounts', 'POST', { label: 'D', token: TOK_D, projectLimit: 2 });
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { error: string }).error).toContain('projects_read');
+  });
+
+  it('aceita token de CONTA da Cloudflare', async () => {
+    const r = await call(env(), '/api/connections/cloudflare', 'POST', { label: 'CF', token: 'ACCT' + 'z'.repeat(36) });
+    expect(r.status).toBe(201);
+    expect(((await r.json()) as { details: string[] }).details[0]).toContain('conta');
   });
 
   it('sugere a conta com vaga', () => {

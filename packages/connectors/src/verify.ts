@@ -24,12 +24,19 @@ export async function verifyGithub(token: string, repo: string | undefined, f: t
 
 export async function verifyCloudflare(token: string, f: typeof fetch): Promise<VerifyResult> {
   const h = { authorization: `Bearer ${token}` };
-  const v = await f('https://api.cloudflare.com/client/v4/user/tokens/verify', { headers: h });
-  const j = (await v.json().catch(() => null)) as { success?: boolean; result?: { status?: string } } | null;
-  if (!v.ok || !j?.success || j.result?.status !== 'active') return fail('Token da Cloudflare inválido ou inativo. Crie um API Token em Profile → API Tokens.');
-  const details = ['Token ativo']; const warnings: string[] = [];
+  const active = async (url: string) => {
+    const r = await f(url, { headers: h }).catch(() => null);
+    const j = r ? ((await r.json().catch(() => null)) as { success?: boolean; result?: { status?: string } } | null) : null;
+    return Boolean(r?.ok && j?.success && j.result?.status === 'active');
+  };
   const a = await f('https://api.cloudflare.com/client/v4/accounts', { headers: h }).catch(() => null);
-  const names = a?.ok ? (((await a.json()) as { result?: { name: string }[] }).result ?? []).map((x) => x.name) : [];
-  if (names.length) details.push(`Conta(s): ${names.join(', ')}`); else warnings.push('O token não lê contas: adicione "Account · Account Settings · Read" se for usar Workers.');
+  const accs = a?.ok ? (((await a.json()) as { result?: { id: string; name: string }[] }).result ?? []) : [];
+  // Token de usuário verifica em /user/tokens/verify; token de conta, em /accounts/{id}/tokens/verify.
+  let kind = '';
+  if (await active('https://api.cloudflare.com/client/v4/user/tokens/verify')) kind = 'usuário';
+  else for (const acc of accs) if (await active(`https://api.cloudflare.com/client/v4/accounts/${acc.id}/tokens/verify`)) { kind = 'conta'; break; }
+  if (!kind) return fail('Token da Cloudflare inválido ou inativo. Crie um API Token em Profile → API Tokens (modelo Edit Cloudflare Workers).');
+  const details = [`Token de ${kind} ativo`]; const warnings: string[] = [];
+  if (accs.length) details.push(`Conta(s): ${accs.map((x) => x.name).join(', ')}`); else warnings.push('O token não lê contas: adicione "Account · Account Settings · Read".');
   return { ok: true, details, warnings };
 }
