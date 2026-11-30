@@ -14,3 +14,19 @@
 | 9 Browser | ○ | — |
 | 10 UI | ◐ | Painel ao vivo, responsivo; falta chat. |
 | 11 Produção | ◐ | CI/CD ok; falta auditoria fail-closed em R3/R4, limites de taxa, backups, alertas. |
+
+
+## Fase 6 — Execution Engine (parcial, em produção)
+Pacote `@uob/engine` + `apps/api/src/tools.ts`.
+- **Tool Registry** tipado: `github.repo.read`, `github.branch.create`, `github.file.put`, `github.pr.open`, `github.deploy`, `supabase.migrations.status|apply`, `cloudflare.url`. Cada ferramenta valida parâmetros, declara risco (via policy engine) e tem `check` (consulta o estado remoto) e `verify`.
+- **Tarefas = DAG** (máx. 20 etapas, ciclos/ids/ferramentas inválidas recusados), paralelismo só entre independentes (limite 3).
+- **Política antes de tudo**: kill switch do servidor (`/api/system/state`), deny, risco R1–R4; modo conservador por padrão (toda alteração pede aprovação). Aprovação de uso único, presa aos parâmetros.
+- **Recuperação**: timeout nunca é tratado como sucesso nem falha; antes de qualquer repetição consulta o estado remoto; retry com backoff só para erros temporários; operações longas (deploy) ficam pendentes e são retomadas pelo cron (5 min); ferramenta sem `check` interrompida → "precisa de você".
+- **Idempotência**: chave por tarefa (`idempotencyKey`) e por etapa; branch/arquivo/PR existentes são confirmados, não duplicados.
+- **Evidências** (hash + resumo redigido) e auditoria no log encadeado do banco (pendente quando rodado pelo cron, gravada no próximo acesso do dono).
+- Proteções: `github.file.put` não escreve em `main`, nem em `.github/`, `scripts/`, `.env*`, `package.json`, `wrangler.toml`; não há ferramenta de merge.
+- **Falta**: Cloudflare Queues/Workflows (hoje KV + cron; serve até dezenas de tarefas, sem garantias transacionais fortes — lease por tempo), DLQ com painel dedicado, mais ferramentas (merge com aprovação, DNS, secrets, criação de projeto Supabase).
+
+## Fase 8 — Orquestrador (1ª versão: chat)
+`POST /api/chat`: Claude (`claude-sonnet-5-5`, chave no cofre) → JSON `{reply, plan}` → validação tipada (1 reparo automático) → tarefa no motor. O modelo não aprova nada nem altera políticas; só enxerga o contexto (contas/projetos) e a lista de ferramentas. Limite de 200 mensagens/dia.
+- **Falta**: agentes especializados separados, auditor independente, memória/resumos, seleção de modelo por custo.

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Approval, AuditEntry, AutonomyMode, Decision, Environment, Operation, OperationKind, PolicyRule, Provider, ProviderConnection, SupabaseAccount, SystemState } from '@uob/contracts';
 import Wizard from './Wizard';
+import { Chat, Tasks } from './Chat';
 import SupabaseAccounts from './SupabaseAccounts';
 import { sb } from './supabase';
 import { api } from './api';
@@ -15,14 +16,14 @@ interface DbAudit { seq: number; at: string; actor: string; action: string; reso
 const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
   ['0', 'Auditoria e plano', 'done'], ['1', 'Fundação e infraestrutura', 'done'], ['2', 'Segurança, identidade, autorização', 'done'],
   ['3', 'GitHub Connector', 'partial'], ['4', 'Supabase Connector', 'done'], ['5', 'Cloudflare Connector', 'partial'],
-  ['6', 'Execution Engine', 'todo'], ['7', 'Runners isolados + LEA', 'todo'], ['8', 'Orquestrador multiagente', 'todo'],
+  ['6', 'Execution Engine', 'partial'], ['7', 'Runners isolados + LEA', 'todo'], ['8', 'Orquestrador (chat)', 'partial'],
   ['9', 'Browser / Computer Use', 'todo'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
 ];
 const KINDS: OperationKind[] = ['read', 'branch.create', 'code.change', 'test.run', 'migration.create', 'deploy', 'migration.apply', 'dns.change', 'secret.write', 'database.delete', 'repo.delete', 'billing.purchase', 'policy.change', 'permission.self_grant'];
 const STATE_COLOR: Record<SystemState, string> = { ACTIVE: 'text-acid', PAUSED: 'text-warn', DISABLED: 'text-alert', EMERGENCY_LOCKDOWN: 'text-alert' };
 const RISK_COLOR = { R1: 'text-acid border-acid/40', R2: 'text-neon border-neon/40', R3: 'text-warn border-warn/40', R4: 'text-alert border-alert/40' };
 
-type Tab = 'dash' | 'wizard' | 'supabase' | 'policy' | 'approvals' | 'lea' | 'audit' | 'sovereign';
+type Tab = 'dash' | 'chat' | 'tasks' | 'wizard' | 'supabase' | 'policy' | 'approvals' | 'lea' | 'audit' | 'sovereign';
 type Pending = { op: Operation; decision: Decision; approval?: Approval };
 
 export function Console({ orgId, userId, initialState, onSignOut }: { orgId: string; userId: string; initialState: SystemState; onSignOut: () => void }) {
@@ -49,7 +50,7 @@ export function Console({ orgId, userId, initialState, onSignOut }: { orgId: str
     if (error) setDbErr(error.message);
   };
 
-  const nav: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['wizard', 'Assistente', '✦'], ['supabase', 'Contas Supabase', '⬡'], ['policy', 'Motor de Políticas', '⌬'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '⏻']];
+  const nav: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['chat', 'Chat', '❯'], ['tasks', 'Tarefas', '☰'], ['wizard', 'Assistente', '✦'], ['supabase', 'Contas Supabase', '⬡'], ['policy', 'Motor de Políticas', '⌬'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '⏻']];
 
   return (
     <div className="min-h-screen grid-bg scan flex">
@@ -93,6 +94,8 @@ export function Console({ orgId, userId, initialState, onSignOut }: { orgId: str
         </header>
 
         {tab === 'dash' && <Dashboard state={state} pending={pending.length} log={log.length} />}
+        {tab === 'chat' && <Chat />}
+        {tab === 'tasks' && <Tasks />}
         {tab === 'wizard' && <Wizard />}
         {tab === 'supabase' && <SupabaseAccounts />}
         {tab === 'policy' && <PolicyLab mode={mode} rules={rules} state={state} onSubmit={async (op, d) => {

@@ -87,7 +87,7 @@ export interface ProjectBinding { projectId: string; accountId: string; projectR
 
 /* ───────── Assistente de Conexões ───────── */
 export interface ProviderConnection {
-  id: string; provider: 'github' | 'cloudflare'; label: string;
+  id: string; provider: 'github' | 'cloudflare' | 'anthropic'; label: string;
   status: 'active' | 'invalid' | 'revoked'; details: string[]; warnings: string[]; lastCheckedAt: number; repo?: string;
 }
 export interface MigrationStatus { name: string; state: 'applied' | 'adopted' | 'pending' | 'diverged' }

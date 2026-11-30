@@ -146,7 +146,7 @@ export async function verifyConstitution(text: string, expectedHash: string) {
 
 const SECRET_PATTERNS: RegExp[] = [
   /gh[pousr]_[A-Za-z0-9]{20,}/g, /github_pat_[A-Za-z0-9_]{20,}/g, /sk-[A-Za-z0-9-_]{20,}/g,
-  /sb_secret_[A-Za-z0-9_-]{10,}/g, /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /sb_secret_[A-Za-z0-9_-]{10,}/g, /sbp_[A-Za-z0-9_]{20,}/g, /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /(?<=(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)["']?[^\s"']+/gi,
 ];
 export function redact(text: string): string {

@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import { handle, resume, type Env, type KV } from '../../../apps/api/src/index';
+import { seal } from '@uob/security';
+
+const memKV = (): KV & { store: Map<string, string> } => {
+  const store = new Map<string, string>();
+  return { store, get: async (k) => store.get(k) ?? null, put: async (k, v) => void store.set(k, v), delete: async (k) => void store.delete(k),
+    list: async ({ prefix }) => ({ keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })) }) };
+};
+const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(9)));
+const OWNER = `h.${btoa(JSON.stringify({ aal: 'aal2' })).replace(/=+$/, '')}.s`;
+const GH_TOKEN = 'ghp_' + 'z'.repeat(36);
+
+function world() {
+  const kv = memKV();
+  const env: Env = { ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
+  const audits: string[] = []; const refs = new Set<string>(['refs/heads/main']); const calls: string[] = [];
+  const llm: string[] = []; const prompts: string[] = [];
+  const f: typeof fetch = async (input, init) => {
+    const url = String(input); const method = init?.method ?? 'GET';
+    if (url.startsWith('https://api.anthropic.com/v1/models')) return new Response('{}');
+    if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
+    if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}');
+    if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify([{ role: 'owner', org_id: 'org1' }]));
+    if (url.includes('/rpc/audit_append')) { audits.push(JSON.parse(String(init?.body)).p_action); return new Response('1'); }
+    if (url.includes('/git/ref/heads/')) { const n = url.split('/git/ref/')[1]!; return refs.has(`refs/${n}`) ? new Response(JSON.stringify({ object: { sha: 'abc' } })) : new Response('{}', { status: 404 }); }
+    if (url.endsWith('/git/refs') && method === 'POST') { calls.push('create-ref'); const r = JSON.parse(String(init!.body)).ref as string; if (refs.has(r)) return new Response('{}', { status: 422 }); refs.add(r); return new Response('{}', { status: 201 }); }
+    return new Response('{}', { status: 500 });
+  };
+  const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
+  const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${OWNER}` } }), env, f);
+  return { llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
+    await kv.put('secret:conn:c1', await seal(GH_TOKEN, KEY, 'c1'));
+    await kv.put('meta:conn:c1', JSON.stringify({ id: 'c1', provider: 'github', label: 'gh', status: 'active', details: [], warnings: [], lastCheckedAt: 1 }));
+  } };
+}
+const plan = { title: 'Criar branch', idempotencyKey: 'k1', steps: [{ id: 'b', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/x' } }] };
+
+describe('API do motor', () => {
+  it('exige login e lista ferramentas', async () => {
+    const w = world();
+    expect((await handle(new Request('https://x/api/tasks'), w.env, w.f)).status).toBe(401);
+    const tools = (await (await w.get('/api/tools')).json()) as { id: string }[];
+    expect(tools.map((t) => t.id)).toContain('github.branch.create');
+  });
+  it('plano inválido (caminho protegido, main, ferramenta desconhecida) é recusado antes de rodar', async () => {
+    const w = world(); await w.ready();
+    const bad = async (steps: unknown[]) => (await w.post('/api/tasks', { title: 't', steps })).status;
+    expect(await bad([{ id: 'a', tool: 'github.file.put', params: { repo: 'd/r', branch: 'f', path: '.github/workflows/deploy.yml', content: 'x' } }])).toBe(400);
+    expect(await bad([{ id: 'a', tool: 'github.file.put', params: { repo: 'd/r', branch: 'main', path: 'a.txt', content: 'x' } }])).toBe(400);
+    expect(await bad([{ id: 'a', tool: 'shell.exec', params: {} }])).toBe(400);
+    expect(await bad([{ id: 'a', tool: 'github.repo.read', params: { repo: 'd/../r' } }])).toBe(400);
+  });
+  it('fluxo completo: aguarda aprovação → aprova → executa → audita; repetir a mesma chave não duplica', async () => {
+    const w = world(); await w.ready();
+    let t = (await (await w.post('/api/tasks', plan)).json()) as { id: string; state: string; steps: { status: string; risk: string }[] };
+    expect(t.state).toBe('awaiting_approval'); expect(t.steps[0]!.risk).toBe('R2'); expect(w.calls).toEqual([]);
+    const again = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
+    expect(again.id).toBe(t.id);
+    t = (await (await w.post(`/api/tasks/${t.id}/steps/b/approve`)).json()) as typeof t;
+    expect(t.state).toBe('done'); expect(w.calls).toEqual(['create-ref']); expect(w.refs.has('refs/heads/feat/x')).toBe(true);
+    expect(w.audits).toEqual(expect.arrayContaining(['task.create', 'engine.approve:github.branch.create', 'engine.step:github.branch.create']));
+    // rodar de novo não repete a escrita
+    await w.post(`/api/tasks/${t.id}/run`); expect(w.calls).toEqual(['create-ref']);
+  });
+  it('branch que já existe é confirmada, sem erro nem duplicação', async () => {
+    const w = world(); await w.ready(); w.refs.add('refs/heads/feat/x');
+    const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
+    const r = (await (await w.post(`/api/tasks/${t.id}/steps/b/approve`)).json()) as { state: string };
+    expect(r.state).toBe('done');
+  });
+  it('kill switch para a execução; cron não executa com sistema pausado', async () => {
+    const w = world(); await w.ready();
+    const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
+    await w.post('/api/system/state', { state: 'PAUSED' });
+    const r = (await (await w.post(`/api/tasks/${t.id}/steps/b/approve`)).json()) as { state: string };
+    expect(r.state).toBe('intervention_required'); expect(w.calls).toEqual([]);
+    await w.post('/api/system/state', { state: 'ACTIVE' });
+    expect(((await (await w.post(`/api/tasks/${t.id}/run`)).json()) as { state: string }).state).toBe('done');
+  });
+  it('cron retoma tarefa em andamento sem sessão e a auditoria fica pendente até o dono voltar', async () => {
+    const w = world(); await w.ready();
+    const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
+    await w.post(`/api/tasks/${t.id}/steps/b/approve`);
+    expect(await resume(w.env, w.f)).toBe(0); // já concluída: nada a retomar
+    const task = JSON.parse(w.kv.store.get(`task:${t.id}`)!); task.state = 'running'; task.steps[0].status = 'running'; task.steps[0].nextAt = 0; task.steps[0].approved = true; task.pendingAudit = [];
+    w.kv.store.set(`task:${t.id}`, JSON.stringify(task)); w.calls.length = 0; w.audits.length = 0;
+    expect(await resume(w.env, w.f)).toBe(1);
+    expect(w.calls).toEqual([]); // o check viu a branch no remoto: não recriou
+    expect(w.audits).toEqual([]); // sem sessão: nada gravado agora…
+    await w.get('/api/tasks'); expect(w.audits).toContain('engine.step:github.branch.create'); // …grava no próximo acesso
+  });
+  it('rejeitar e cancelar', async () => {
+    const w = world(); await w.ready();
+    const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
+    const r = (await (await w.post(`/api/tasks/${t.id}/steps/b/reject`)).json()) as { state: string };
+    expect(r.state).toBe('failed'); expect(w.calls).toEqual([]);
+  });
+});
+
+const KEY_ANT = 'sk-ant-' + 'k'.repeat(30);
+describe('chat / orquestrador', () => {
+  it('sem chave da Claude API pede para conectar', async () => {
+    const w = world(); await w.ready();
+    expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(409);
+  });
+  it('chave com formato errado é recusada; válida é guardada cifrada', async () => {
+    const w = world(); await w.ready();
+    expect((await w.post('/api/connections/anthropic', { token: 'x'.repeat(40) })).status).toBe(400);
+    expect((await w.post('/api/connections/anthropic', { token: KEY_ANT })).status).toBe(201);
+    expect([...w.kv.store.values()].join('')).not.toContain(KEY_ANT);
+  });
+  it('conversa vira plano tipado; mutações aguardam aprovação do dono', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: KEY_ANT });
+    w.llm.push(JSON.stringify({ reply: 'Vou criar a branch.', plan: { title: 'Nova branch', steps: [{ id: 's1', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/chat' } }] } }));
+    const r = (await (await w.post('/api/chat', { message: 'crie a branch feat/chat' })).json()) as { reply: string; task: { state: string; steps: { status: string }[] } };
+    expect(r.task.state).toBe('awaiting_approval'); expect(w.calls).toEqual([]);
+    expect(w.prompts[0]).toContain('github.branch.create'); expect(w.prompts[0]).not.toContain(KEY_ANT);
+  });
+  it('plano com ferramenta inventada é reparado uma vez; se persistir, não cria tarefa', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: KEY_ANT });
+    const bad = JSON.stringify({ reply: 'ok', plan: { title: 't', steps: [{ id: 's1', tool: 'shell.rm_rf', params: {} }] } });
+    w.llm.push(bad, bad);
+    const r = (await (await w.post('/api/chat', { message: 'apague tudo' })).json()) as { task: unknown; reply: string };
+    expect(r.task).toBeNull(); expect(r.reply).toMatch(/desconhecida/);
+    expect(w.prompts).toHaveLength(2); expect((await (await w.get('/api/tasks')).json())).toEqual([]);
+  });
+  it('resposta fora de JSON não quebra e não cria tarefa', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: KEY_ANT });
+    w.llm.push('Claro! Posso ajudar.');
+    const r = (await (await w.post('/api/chat', { message: 'oi' })).json()) as { task: unknown };
+    expect(r.task).toBeNull();
+  });
+  it('limite diário de mensagens protege o gasto', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: KEY_ANT });
+    w.kv.store.set(`usage:llm:${new Date().toISOString().slice(0, 10)}`, '200');
+    expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(429);
+  });
+});

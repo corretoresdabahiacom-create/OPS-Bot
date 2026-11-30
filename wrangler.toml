@@ -21,3 +21,7 @@ SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Lj_Q82LnfmwH23xpisU3Kw_gX9WWP-n"
 binding = "VAULT"
 
 # Secrets (nunca no repositório): VAULT_KEY (gerado e guardado no Cloudflare no 1º deploy).
+
+# Retoma tarefas interrompidas e acompanha operações longas (deploy) a cada 5 minutos.
+[triggers]
+crons = ["*/5 * * * *"]
