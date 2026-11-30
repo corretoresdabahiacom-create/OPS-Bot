@@ -27,7 +27,7 @@ Hash da Constituição v1: `fc2f294502cdef457a9717e362c05c9d39fe70b05c80c9d4c0f6
 ## API local (cofre Supabase)
 ```powershell
 cd apps/api
-copy .dev.vars.example .dev.vars   # preencha VAULT_KEY e OWNER_DEV_TOKEN
+
 npx wrangler dev                   # http://localhost:8787
 ```
-Depois: painel → **Contas Supabase** → cole o OWNER_DEV_TOKEN → adicione cada conta. Veja docs/CONNECTORS.md.
+

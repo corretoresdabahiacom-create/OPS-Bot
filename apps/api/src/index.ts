@@ -1,6 +1,6 @@
-import type { AutonomyMode, Operation, PolicyRule, ProjectBinding, SupabaseAccount } from '@uob/contracts';
-import { evaluate, redact, safeEqual, seal, unseal, validateCommand } from '@uob/security';
-import { SupabaseManagement, isSupabasePat, pickAccountForNewProject } from '@uob/connectors';
+import type { AutonomyMode, Operation, PolicyRule, ProjectBinding, ProviderConnection, SupabaseAccount } from '@uob/contracts';
+import { evaluate, redact, seal, unseal, validateCommand } from '@uob/security';
+import { MIGRATIONS, SupabaseManagement, apply, isSupabasePat, migrationStatus, pickAccountForNewProject, verifyCloudflare, verifyGithub } from '@uob/connectors';
 
 export interface KV {
   get(key: string): Promise<string | null>;
@@ -11,9 +11,10 @@ export interface KV {
 export interface Env {
   ENVIRONMENT: string;
   CONSTITUTION_HASH?: string;
-  VAULT_KEY?: string;          // secret: 32 bytes base64 — cifra os tokens
-  OWNER_DEV_TOKEN?: string;    // secret provisório até Supabase Auth + MFA (Fase 2b)
-  VAULT: KV;                   // binding KV
+  VAULT_KEY?: string;               // secret: 32 bytes base64 — cifra os tokens
+  SUPABASE_URL?: string;            // público: projeto Supabase do próprio OPS Bot (Auth)
+  SUPABASE_PUBLISHABLE_KEY?: string; // público
+  VAULT: KV;
 }
 
 const MAX_BODY = 32_000;
@@ -26,9 +27,22 @@ async function body<T>(req: Request): Promise<T> {
   if (text.length > MAX_BODY) throw new HttpError(413, 'payload grande demais');
   return JSON.parse(text) as T;
 }
-function requireOwner(req: Request, env: Env) {
+function jwtPayload(t: string): Record<string, unknown> {
+  try { return JSON.parse(atob((t.split('.')[1] ?? '').replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>; } catch { return {}; }
+}
+
+/** Proprietário = sessão Supabase válida, com MFA (aal2) e papel owner (confirmado sob RLS com o próprio token). */
+async function requireOwner(req: Request, env: Env, fetcher: typeof fetch): Promise<void> {
+  if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) throw new HttpError(503, 'API sem SUPABASE_URL/SUPABASE_PUBLISHABLE_KEY.');
   const tok = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
-  if (!env.OWNER_DEV_TOKEN || !tok || !safeEqual(tok, env.OWNER_DEV_TOKEN)) throw new HttpError(401, 'Proprietário não autenticado.');
+  if (!tok) throw new HttpError(401, 'Faça login no painel.');
+  const h = { authorization: `Bearer ${tok}`, apikey: env.SUPABASE_PUBLISHABLE_KEY };
+  const u = await fetcher(`${env.SUPABASE_URL}/auth/v1/user`, { headers: h }); // valida assinatura e expiração
+  if (!u.ok) throw new HttpError(401, 'Sessão inválida ou expirada.');
+  if (jwtPayload(tok).aal !== 'aal2') throw new HttpError(403, 'MFA (aal2) obrigatório.');
+  const m = await fetcher(`${env.SUPABASE_URL}/rest/v1/memberships?select=role&role=eq.owner&limit=1`, { headers: h });
+  const rows = m.ok ? ((await m.json()) as unknown[]) : [];
+  if (!rows.length) throw new HttpError(403, 'Somente o proprietário.');
 }
 function requireVault(env: Env): string {
   if (!env.VAULT_KEY) throw new HttpError(503, 'Cofre não configurado (VAULT_KEY ausente).');
@@ -39,11 +53,11 @@ const metaKey = (id: string) => `meta:supabase:${id}`;
 const secretKey = (id: string) => `secret:supabase:${id}`;
 const bindKey = (projectId: string) => `binding:${projectId}`;
 
-async function listAccounts(env: Env): Promise<SupabaseAccount[]> {
-  const { keys } = await env.VAULT.list({ prefix: 'meta:supabase:' });
-  const out = await Promise.all(keys.map(async (k) => JSON.parse((await env.VAULT.get(k.name))!) as SupabaseAccount));
-  return out.sort((a, b) => a.label.localeCompare(b.label));
+async function readAll<T>(env: Env, prefix: string): Promise<T[]> {
+  const { keys } = await env.VAULT.list({ prefix });
+  return Promise.all(keys.map(async (k) => JSON.parse((await env.VAULT.get(k.name))!) as T));
 }
+const listAccounts = async (env: Env) => (await readAll<SupabaseAccount>(env, 'meta:supabase:')).sort((a, b) => a.label.localeCompare(b.label));
 async function getAccount(env: Env, id: string): Promise<SupabaseAccount> {
   const raw = await env.VAULT.get(metaKey(id));
   if (!raw) throw new HttpError(404, 'Conta não encontrada.');
@@ -55,13 +69,12 @@ async function client(env: Env, id: string, fetcher: typeof fetch): Promise<Supa
   if (!sealed) throw new HttpError(404, 'Credencial revogada.');
   return new SupabaseManagement(await unseal(sealed, requireVault(env), id), fetcher);
 }
+const occupies = (status: string) => !/PAUSED|REMOVED|INACTIVE/i.test(status);
 async function refresh(env: Env, acc: SupabaseAccount, fetcher: typeof fetch): Promise<SupabaseAccount> {
   try {
     const api = await client(env, acc.id, fetcher);
     const [orgs, projects] = await Promise.all([api.organizations(), api.projects()]);
-    // Conta projetos que ocupam vaga (pausados/removidos não contam).
-    const active = projects.filter((p) => !/PAUSED|REMOVED|INACTIVE/i.test(p.status));
-    acc = { ...acc, status: 'active', organizations: orgs.map((o) => o.name), projectCount: active.length, lastCheckedAt: Date.now() };
+    acc = { ...acc, status: 'active', organizations: orgs.map((o) => o.name), projectCount: projects.filter((p) => occupies(p.status)).length, lastCheckedAt: Date.now() };
   } catch (e) {
     if (e instanceof HttpError) throw e;
     acc = { ...acc, status: /inválido/.test(String(e)) ? 'invalid' : acc.status, lastCheckedAt: Date.now() };
@@ -75,16 +88,16 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
   const m = req.method;
   if (m === 'OPTIONS') return new Response(null, { headers: CORS });
   try {
-    if (pathname === '/health') return json({ status: 'ok', env: env.ENVIRONMENT, vault: Boolean(env.VAULT_KEY), constitutionConfigured: Boolean(env.CONSTITUTION_HASH), at: new Date().toISOString() });
+    if (pathname === '/health') return json({ status: 'ok', env: env.ENVIRONMENT, vault: Boolean(env.VAULT_KEY), auth: Boolean(env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY), constitutionConfigured: Boolean(env.CONSTITUTION_HASH), at: new Date().toISOString() });
     if (pathname === '/api/policy/evaluate' && m === 'POST') {
       const b = await body<{ op: Operation; rules: PolicyRule[]; mode: AutonomyMode }>(req);
       return json(evaluate(b.op, { actor: { id: 'api', kind: 'agent' }, state: 'ACTIVE', mode: b.mode, rules: b.rules ?? [] }));
     }
     if (pathname === '/api/lea/validate' && m === 'POST') return json(validateCommand(await body(req)));
 
-    /* ── Supabase multi-conta (somente proprietário) ── */
-    if (pathname.startsWith('/api/supabase') || pathname.startsWith('/api/bindings')) requireOwner(req, env);
+    if (/^\/api\/(supabase|bindings|connections)/.test(pathname)) await requireOwner(req, env, fetcher);
 
+    /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
 
     if (pathname === '/api/supabase/accounts' && m === 'POST') {
@@ -98,24 +111,36 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       const id = crypto.randomUUID();
       await env.VAULT.put(secretKey(id), await seal(b.token.trim(), requireVault(env), id));
       const acc: SupabaseAccount = { id, label, authMethod: 'pat', projectLimit: limit, organizations: orgs.map((o) => o.name),
-        projectCount: projects.filter((p) => !/PAUSED|REMOVED|INACTIVE/i.test(p.status)).length, status: 'active', lastCheckedAt: Date.now() };
+        projectCount: projects.filter((p) => occupies(p.status)).length, status: 'active', lastCheckedAt: Date.now() };
       await env.VAULT.put(metaKey(id), JSON.stringify(acc));
       return json(acc, 201);
     }
 
-    const accMatch = pathname.match(/^\/api\/supabase\/accounts\/([\w-]+)(\/(projects|refresh))?$/);
+    const accMatch = pathname.match(/^\/api\/supabase\/accounts\/([\w-]+)(\/(projects|refresh|migrations))?$/);
     if (accMatch) {
       const id = accMatch[1]!;
       const acc = await getAccount(env, id);
-      if (accMatch[3] === 'projects' && m === 'GET') return json(await (await client(env, id, fetcher)).projects());
-      if (accMatch[3] === 'refresh' && m === 'POST') return json(await refresh(env, acc, fetcher));
-      if (!accMatch[3] && m === 'POST') { // atualizar nome/limite
+      const sub = accMatch[3];
+      if (sub === 'projects' && m === 'GET') return json(await (await client(env, id, fetcher)).projects());
+      if (sub === 'refresh' && m === 'POST') return json(await refresh(env, acc, fetcher));
+      if (sub === 'migrations' && (m === 'GET' || m === 'POST')) {
+        if (acc.status !== 'active') throw new HttpError(409, `Conta ${acc.status}.`);
+        const ref = m === 'GET' ? new URL(req.url).searchParams.get('ref') : (await body<{ projectRef?: string }>(req)).projectRef;
+        if (!ref || !/^[a-z0-9]{20}$/.test(ref)) throw new HttpError(400, 'Referência de projeto inválida.');
+        const api = await client(env, id, fetcher);
+        if (!(await api.projects()).some((p) => p.ref === ref)) throw new HttpError(404, 'Esse projeto não pertence à conta selecionada.');
+        const exec = (q: string) => api.query(ref, q);
+        try {
+          return json(m === 'GET' ? await migrationStatus(exec, MIGRATIONS) : await apply(exec, MIGRATIONS));
+        } catch (e) { throw new HttpError(/Divergência/.test(String(e)) ? 409 : 400, (e as Error).message); }
+      }
+      if (!sub && m === 'POST') {
         const b = await body<{ label?: string; projectLimit?: number }>(req);
         const next = { ...acc, label: b.label?.trim().slice(0, 60) || acc.label, projectLimit: b.projectLimit ? Math.max(1, Math.floor(b.projectLimit)) : acc.projectLimit };
         await env.VAULT.put(metaKey(id), JSON.stringify(next));
         return json(next);
       }
-      if (!accMatch[3] && m === 'DELETE') { // revoga: apaga o segredo, mantém metadados para histórico
+      if (!sub && m === 'DELETE') { // revoga: apaga o segredo, mantém metadados para histórico
         await env.VAULT.delete(secretKey(id));
         const next = { ...acc, status: 'revoked' as const };
         await env.VAULT.put(metaKey(id), JSON.stringify(next));
@@ -124,29 +149,49 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
     }
 
     if (pathname === '/api/supabase/suggest' && m === 'GET') {
-      const pref = new URL(req.url).searchParams.get('preferred') ?? undefined;
-      return json({ account: pickAccountForNewProject(await listAccounts(env), pref) });
+      return json({ account: pickAccountForNewProject(await listAccounts(env), new URL(req.url).searchParams.get('preferred') ?? undefined) });
     }
 
-    if (pathname === '/api/bindings' && m === 'GET') {
-      const { keys } = await env.VAULT.list({ prefix: 'binding:' });
-      return json(await Promise.all(keys.map(async (k) => JSON.parse((await env.VAULT.get(k.name))!) as ProjectBinding)));
-    }
+    if (pathname === '/api/bindings' && m === 'GET') return json(await readAll<ProjectBinding>(env, 'binding:'));
     if (pathname === '/api/bindings' && m === 'POST') {
       const b = await body<{ projectId: string; accountId: string; projectRef: string }>(req);
       const projectId = String(b.projectId ?? '').trim().slice(0, 80);
       if (!/^[\w.-]+$/.test(projectId)) throw new HttpError(400, 'Nome de projeto inválido.');
       const acc = await getAccount(env, b.accountId);
       if (acc.status !== 'active') throw new HttpError(409, `Conta ${acc.status}.`);
-      // Confirma que o projeto Supabase pertence de fato a essa conta.
-      const owned = (await (await client(env, acc.id, fetcher)).projects()).some((p) => p.ref === b.projectRef);
-      if (!owned) throw new HttpError(404, 'Esse projeto Supabase não pertence à conta selecionada.');
+      if (!(await (await client(env, acc.id, fetcher)).projects()).some((p) => p.ref === b.projectRef)) throw new HttpError(404, 'Esse projeto Supabase não pertence à conta selecionada.');
       const binding: ProjectBinding = { projectId, accountId: acc.id, projectRef: b.projectRef, boundAt: Date.now() };
       await env.VAULT.put(bindKey(projectId), JSON.stringify(binding));
       return json(binding, 201);
     }
 
-    if (pathname.startsWith('/api/system/')) return json({ error: 'Controle soberano requer autenticação do proprietário (pendente: Fase 2b).' }, 501);
+    /* ── GitHub / Cloudflare: valida o token, cifra no cofre, guarda só metadados ── */
+    if (pathname === '/api/connections' && m === 'GET') return json(await readAll<ProviderConnection>(env, 'meta:conn:'));
+    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare)$/);
+    if (prov && m === 'POST') {
+      const provider = prov[1] as 'github' | 'cloudflare';
+      const b = await body<{ label?: string; token?: string; repo?: string }>(req);
+      const token = String(b.token ?? '').trim();
+      if (token.length < 20 || token.length > 400 || /\s/.test(token)) throw new HttpError(400, 'Token inválido.');
+      const label = String(b.label ?? '').trim().slice(0, 60) || (provider === 'github' ? 'GitHub' : 'Cloudflare');
+      const v = provider === 'github' ? await verifyGithub(token, b.repo?.trim() || undefined, fetcher) : await verifyCloudflare(token, fetcher);
+      if (!v.ok) throw new HttpError(400, v.error ?? 'Token recusado.');
+      const id = crypto.randomUUID();
+      await env.VAULT.put(`secret:conn:${id}`, await seal(token, requireVault(env), id));
+      const conn: ProviderConnection = { id, provider, label, status: 'active', details: v.details, warnings: v.warnings, lastCheckedAt: Date.now() };
+      await env.VAULT.put(`meta:conn:${id}`, JSON.stringify(conn));
+      return json(conn, 201);
+    }
+    const del = pathname.match(/^\/api\/connections\/([\w-]+)$/);
+    if (del && m === 'DELETE') {
+      const raw = await env.VAULT.get(`meta:conn:${del[1]}`);
+      if (!raw) throw new HttpError(404, 'Conexão não encontrada.');
+      await env.VAULT.delete(`secret:conn:${del[1]}`);
+      const next = { ...(JSON.parse(raw) as ProviderConnection), status: 'revoked' as const };
+      await env.VAULT.put(`meta:conn:${del[1]}`, JSON.stringify(next));
+      return json(next);
+    }
+
     return json({ error: 'not_found' }, 404);
   } catch (e) {
     const status = e instanceof HttpError ? e.status : 400;

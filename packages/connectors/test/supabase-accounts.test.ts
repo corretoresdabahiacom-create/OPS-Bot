@@ -11,19 +11,27 @@ const memKV = (): KV & { store: Map<string, string> } => {
 };
 const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const TOK_A = 'sbp_' + 'a'.repeat(40), TOK_B = 'sbp_' + 'b'.repeat(40);
-// Supabase Management API falsa: cada token enxerga só os próprios projetos.
+const jwt = (aal: string) => `h.${btoa(JSON.stringify({ aal })).replace(/=+$/, '')}.s`;
+const OWNER = jwt('aal2'), OWNER_AAL1 = jwt('aal1'), STRANGER = jwt('aal2') + 'x';
+const REF = 'a'.repeat(20);
+// Supabase (Auth + REST + Management API) falso: cada token enxerga só os próprios projetos.
 const fakeSupabase: typeof fetch = async (input, init) => {
+  const url = String(input);
   const auth = new Headers(init?.headers).get('authorization');
+  if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}', { status: auth === `Bearer ${STRANGER}` ? 401 : 200 });
+  if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify(auth === `Bearer ${OWNER}` || auth === `Bearer ${OWNER_AAL1}` ? [{ role: 'owner' }] : []));
+  if (url.includes('/database/query')) return new Response(JSON.stringify([]));
+  if (url.startsWith('https://api.github.com')) return new Response(JSON.stringify(url.endsWith('/user') ? { login: 'dono' } : { full_name: 'dono/repo', permissions: { push: true } }), { headers: { 'x-oauth-scopes': '' } });
   const data: Record<string, { orgs: unknown[]; projects: unknown[] }> = {
-    [`Bearer ${TOK_A}`]: { orgs: [{ id: 'o1', name: 'Pessoal' }], projects: [{ id: 'refA1', name: 'barberflow', region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'o1' }, { id: 'refA2', name: 'old', region: 'sa-east-1', status: 'INACTIVE', organization_id: 'o1' }] },
+    [`Bearer ${TOK_A}`]: { orgs: [{ id: 'o1', name: 'Pessoal' }], projects: [{ id: REF, name: 'barberflow', region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'o1' }, { id: 'refA2', name: 'old', region: 'sa-east-1', status: 'INACTIVE', organization_id: 'o1' }] },
     [`Bearer ${TOK_B}`]: { orgs: [{ id: 'o2', name: 'Cliente' }], projects: [] },
   };
   const d = data[auth ?? ''];
   if (!d) return new Response('{}', { status: 401 });
-  return new Response(JSON.stringify(String(input).endsWith('/organizations') ? d.orgs : d.projects));
+  return new Response(JSON.stringify(url.endsWith('/organizations') ? d.orgs : d.projects));
 };
-const env = (): Env & { VAULT: ReturnType<typeof memKV> } => ({ ENVIRONMENT: 'test', VAULT_KEY: KEY, OWNER_DEV_TOKEN: 'owner-secret', VAULT: memKV() });
-const call = (e: Env, path: string, method = 'GET', b?: unknown, auth = 'owner-secret') =>
+const env = (): Env & { VAULT: ReturnType<typeof memKV> } => ({ ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: memKV() });
+const call = (e: Env, path: string, method = 'GET', b?: unknown, auth = OWNER) =>
   handle(new Request(`http://x${path}`, { method, headers: { authorization: `Bearer ${auth}` }, body: b ? JSON.stringify(b) : undefined }), e, fakeSupabase);
 
 describe('Supabase multi-conta', () => {
@@ -34,8 +42,12 @@ describe('Supabase multi-conta', () => {
     await expect(unseal(s, KEY, 'id2')).rejects.toThrow();
   });
 
-  it('sem proprietário: 401', async () => {
-    expect((await call(env(), '/api/supabase/accounts', 'GET', undefined, 'errado')).status).toBe(401);
+  it('exige sessão válida, MFA (aal2) e papel de owner', async () => {
+    expect((await call(env(), '/api/supabase/accounts', 'GET', undefined, STRANGER)).status).toBe(401);
+    expect((await call(env(), '/api/supabase/accounts', 'GET', undefined, OWNER_AAL1)).status).toBe(403);
+    expect((await call(env(), '/api/supabase/accounts', 'GET', undefined, jwt('aal2').replace('s', 't'))).status).toBe(403); // sessão ok, mas não é owner
+    expect((await call(env(), '/api/supabase/accounts')).status).toBe(200);
+    expect((await call(env(), '/api/connections', 'GET', undefined, OWNER_AAL1)).status).toBe(403);
   });
 
   it('adiciona duas contas, conta só projetos ativos e nunca devolve o token', async () => {
@@ -59,8 +71,8 @@ describe('Supabase multi-conta', () => {
     const e = env();
     const a = await (await call(e, '/api/supabase/accounts', 'POST', { label: 'Pessoal', token: TOK_A, projectLimit: 2 })).json() as SupabaseAccount;
     const b = await (await call(e, '/api/supabase/accounts', 'POST', { label: 'Cliente', token: TOK_B, projectLimit: 2 })).json() as SupabaseAccount;
-    expect((await call(e, '/api/bindings', 'POST', { projectId: 'barberflow', accountId: a.id, projectRef: 'refA1' })).status).toBe(201);
-    expect((await call(e, '/api/bindings', 'POST', { projectId: 'barberflow', accountId: b.id, projectRef: 'refA1' })).status).toBe(404);
+    expect((await call(e, '/api/bindings', 'POST', { projectId: 'barberflow', accountId: a.id, projectRef: REF })).status).toBe(201);
+    expect((await call(e, '/api/bindings', 'POST', { projectId: 'barberflow', accountId: b.id, projectRef: REF })).status).toBe(404);
   });
 
   it('revogação apaga o segredo e bloqueia uso', async () => {
@@ -68,7 +80,25 @@ describe('Supabase multi-conta', () => {
     const a = await (await call(e, '/api/supabase/accounts', 'POST', { label: 'Pessoal', token: TOK_A, projectLimit: 2 })).json() as SupabaseAccount;
     await call(e, `/api/supabase/accounts/${a.id}`, 'DELETE');
     expect((await call(e, `/api/supabase/accounts/${a.id}/projects`)).status).toBe(404);
-    expect((await call(e, '/api/bindings', 'POST', { projectId: 'p', accountId: a.id, projectRef: 'refA1' })).status).toBe(409);
+    expect((await call(e, '/api/bindings', 'POST', { projectId: 'p', accountId: a.id, projectRef: REF })).status).toBe(409);
+  });
+
+  it('migrations: só em projeto da própria conta', async () => {
+    const e = env();
+    const a = await (await call(e, '/api/supabase/accounts', 'POST', { label: 'P', token: TOK_A, projectLimit: 2 })).json() as SupabaseAccount;
+    expect((await call(e, `/api/supabase/accounts/${a.id}/migrations?ref=${'z'.repeat(20)}`)).status).toBe(404);
+    expect((await call(e, `/api/supabase/accounts/${a.id}/migrations?ref=../x`)).status).toBe(400);
+    expect((await call(e, `/api/supabase/accounts/${a.id}/migrations?ref=${REF}`)).status).toBe(200);
+  });
+
+  it('GitHub: valida, cifra no cofre e nunca devolve o token', async () => {
+    const e = env();
+    const tok = 'github_pat_' + 'x'.repeat(40);
+    const r = await call(e, '/api/connections/github', 'POST', { label: 'GH', token: tok, repo: 'dono/repo' });
+    expect(r.status).toBe(201);
+    expect(await r.text()).not.toContain(tok);
+    expect([...e.VAULT.store.values()].join()).not.toContain(tok);
+    expect((await call(e, '/api/connections/github', 'POST', { token: 'curto' })).status).toBe(400);
   });
 
   it('sugere a conta com vaga', () => {

@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { ProjectBinding, SupabaseAccount, SupabaseProjectInfo } from '@uob/contracts';
 
-const API = (import.meta as unknown as { env: Record<string, string | undefined> }).env.VITE_API_URL ?? 'http://localhost:8787';
+import { api } from './api';
 
 export default function SupabaseAccounts() {
-  const [owner, setOwner] = useState('');
   const [accounts, setAccounts] = useState<SupabaseAccount[]>([]);
   const [bindings, setBindings] = useState<ProjectBinding[]>([]);
   const [projects, setProjects] = useState<Record<string, SupabaseProjectInfo[]>>({});
@@ -13,32 +12,22 @@ export default function SupabaseAccounts() {
   const [form, setForm] = useState({ label: '', token: '', projectLimit: 2 });
   const [bind, setBind] = useState({ projectId: '', accountId: '', projectRef: '' });
 
-  const req = async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
-    const r = await fetch(`${API}${path}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${owner}` }, body: body ? JSON.stringify(body) : undefined });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error ?? `HTTP ${r.status}`);
-    return data as T;
-  };
+  const req = api;
   const run = async (fn: () => Promise<void>, ok?: string) => {
     setBusy(true); setMsg(null);
-    try { await fn(); if (ok) setMsg({ ok: true, text: ok }); } catch (e) { setMsg({ ok: false, text: e instanceof TypeError ? `API offline em ${API} — rode \`npx wrangler dev\` em apps/api.` : (e as Error).message }); }
+    try { await fn(); if (ok) setMsg({ ok: true, text: ok }); } catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
     setBusy(false);
   };
   const load = () => run(async () => { setAccounts(await req('/api/supabase/accounts')); setBindings(await req('/api/bindings')); });
   const loadProjects = (id: string) => run(async () => { const p = await req<SupabaseProjectInfo[]>(`/api/supabase/accounts/${id}/projects`); setProjects((x) => ({ ...x, [id]: p })); });
 
+  useEffect(() => { load(); }, []);
   useEffect(() => { if (bind.accountId && !projects[bind.accountId]) loadProjects(bind.accountId); }, [bind.accountId]);
 
   const label = (id: string) => accounts.find((a) => a.id === id)?.label ?? id.slice(0, 8);
 
   return (
     <div className="space-y-5">
-      <section className="glass rounded-2xl p-5 flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1 text-xs font-mono flex-1 min-w-60">Chave do proprietário (OWNER_DEV_TOKEN — provisória até login com MFA)
-          <input type="password" autoComplete="off" value={owner} onChange={(e) => setOwner(e.target.value)} />
-        </label>
-        <button disabled={!owner || busy} onClick={load} className="px-5 py-2.5 rounded-lg border border-neon/40 text-neon font-mono text-xs hover:bg-neon/10 disabled:opacity-30">Conectar ao cofre</button>
-      </section>
       {msg && <p className={`font-mono text-sm ${msg.ok ? 'text-acid' : 'text-alert'}`}>{msg.ok ? '✓' : '✕'} {msg.text}</p>}
 
       <div className="grid lg:grid-cols-3 gap-5">
@@ -73,7 +62,7 @@ export default function SupabaseAccounts() {
             <label className="flex flex-col gap-1">Nome<input value={form.label} placeholder="Conta pessoal" onChange={(e) => setForm({ ...form, label: e.target.value })} /></label>
             <label className="flex flex-col gap-1">Personal Access Token<input type="password" autoComplete="off" value={form.token} placeholder="sbp_…" onChange={(e) => setForm({ ...form, token: e.target.value })} /></label>
             <label className="flex flex-col gap-1">Limite de projetos do plano<input type="number" min={1} value={form.projectLimit} onChange={(e) => setForm({ ...form, projectLimit: Number(e.target.value) })} /></label>
-            <button disabled={!owner || busy || !form.label || !form.token} onClick={() => run(async () => { await req('/api/supabase/accounts', 'POST', form); setForm({ label: '', token: '', projectLimit: 2 }); await load(); }, 'Conta validada e guardada no cofre.')} className="w-full py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
+            <button disabled={busy || !form.label || !form.token} onClick={() => run(async () => { await req('/api/supabase/accounts', 'POST', form); setForm({ label: '', token: '', projectLimit: 2 }); await load(); }, 'Conta validada e guardada no cofre.')} className="w-full py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
             <p className="text-[11px] text-slate-500 leading-relaxed">Gere o token em supabase.com/dashboard/account/tokens. Ele é validado na API do Supabase, cifrado (AES-256-GCM) e nunca volta ao navegador. Não cole tokens no chat.</p>
           </div>
         </section>

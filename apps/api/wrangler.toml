@@ -2,16 +2,17 @@ name = "uob-api"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
+# Valores públicos (Auth do próprio OPS Bot). Nada secreto aqui.
 [vars]
 ENVIRONMENT = "development"
+SUPABASE_URL = "https://zjpobvbrbozgzpudftwh.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Lj_Q82LnfmwH23xpisU3Kw_gX9WWP-n"
 
-# Cofre: metadados + tokens cifrados (AES-256-GCM). Crie com: npx wrangler kv namespace create VAULT
+# Cofre (metadados + tokens cifrados AES-256-GCM). Em `wrangler dev` roda local, sem conta Cloudflare.
+# Produção: npx wrangler kv namespace create VAULT e troque o id.
 [[kv_namespaces]]
 binding = "VAULT"
-id = "SUBSTITUA_PELO_ID_GERADO"
+id = "00000000000000000000000000000000"
 
-# Secrets (nunca no repositório):
-#   npx wrangler secret put VAULT_KEY         -> 32 bytes base64
-#   npx wrangler secret put OWNER_DEV_TOKEN   -> chave provisória do proprietário
-#   npx wrangler secret put CONSTITUTION_HASH
-# Local: crie apps/api/.dev.vars com essas três variáveis.
+# Secrets (nunca no repositório): VAULT_KEY (32 bytes base64), CONSTITUTION_HASH.
+# Local: criado automaticamente em apps/api/.dev.vars por `npm run dev`.

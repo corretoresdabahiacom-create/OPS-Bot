@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Approval, AuditEntry, AutonomyMode, Decision, Environment, Operation, OperationKind, PolicyRule, Provider, SystemState } from '@uob/contracts';
+import Wizard from './Wizard';
 import SupabaseAccounts from './SupabaseAccounts';
 import { sb } from './supabase';
 import { AuditLog, consumeApproval, createApproval, evaluate, transitionState, validateCommand } from '@uob/security';
@@ -19,7 +20,7 @@ const KINDS: OperationKind[] = ['read', 'branch.create', 'code.change', 'test.ru
 const STATE_COLOR: Record<SystemState, string> = { ACTIVE: 'text-acid', PAUSED: 'text-warn', DISABLED: 'text-alert', EMERGENCY_LOCKDOWN: 'text-alert' };
 const RISK_COLOR = { R1: 'text-acid border-acid/40', R2: 'text-neon border-neon/40', R3: 'text-warn border-warn/40', R4: 'text-alert border-alert/40' };
 
-type Tab = 'dash' | 'supabase' | 'policy' | 'approvals' | 'lea' | 'audit' | 'sovereign';
+type Tab = 'dash' | 'wizard' | 'supabase' | 'policy' | 'approvals' | 'lea' | 'audit' | 'sovereign';
 type Pending = { op: Operation; decision: Decision; approval?: Approval };
 
 export function Console({ orgId, userId, initialState, onSignOut }: { orgId: string; userId: string; initialState: SystemState; onSignOut: () => void }) {
@@ -34,7 +35,7 @@ export function Console({ orgId, userId, initialState, onSignOut }: { orgId: str
   const [log, setLog] = useState<AuditEntry[]>([]);
   const record = async (actor: string, action: string, resource: string, result: AuditEntry['result']) => { await audit.append({ actor, action, resource, result }); setLog([...audit.entries]); };
 
-  const nav: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['supabase', 'Contas Supabase', '⬡'], ['policy', 'Motor de Políticas', '⌬'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '⏻']];
+  const nav: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['wizard', 'Assistente', '✦'], ['supabase', 'Contas Supabase', '⬡'], ['policy', 'Motor de Políticas', '⌬'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '⏻']];
 
   return (
     <div className="min-h-screen grid-bg scan flex">
@@ -72,6 +73,7 @@ export function Console({ orgId, userId, initialState, onSignOut }: { orgId: str
         </header>
 
         {tab === 'dash' && <Dashboard state={state} pending={pending.length} log={log.length} />}
+        {tab === 'wizard' && <Wizard />}
         {tab === 'supabase' && <SupabaseAccounts />}
         {tab === 'policy' && <PolicyLab mode={mode} rules={rules} state={state} onSubmit={async (op, d) => {
           await record(AGENT.id, `evaluate:${op.kind}`, op.resource, d.outcome === 'deny' ? 'denied' : 'ok');

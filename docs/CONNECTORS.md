@@ -17,3 +17,17 @@
 | GET `/api/supabase/accounts/:id/projects` | listar projetos da conta |
 | DELETE `/api/supabase/accounts/:id` | revogar credencial |
 | GET/POST `/api/bindings` | listar / vincular projeto → conta |
+
+## Assistente de Conexões (aba "Assistente")
+
+O dono só **cria conta e autoriza permissão**; o bot faz o resto:
+
+| Etapa | O que você faz | O que o bot faz |
+|---|---|---|
+| Supabase | Gera um Personal Access Token | Valida, cifra (AES-256-GCM), conta projetos, **aplica as migrations** (`uob_migrations`: hash, adoção das já aplicadas, recusa em divergência, transação única + verificação) |
+| GitHub | Gera token fine-grained só para o repositório | Valida, avisa se for token classic ou sem push, guarda cifrado |
+| Cloudflare | Gera token "Edit Cloudflare Workers" | Valida e guarda cifrado |
+
+A API não usa mais chave manual: exige **sessão Supabase válida + MFA (aal2) + papel owner** (verificado sob RLS).
+Endpoints: `GET/POST /api/supabase/accounts/:id/migrations`, `GET/POST /api/connections/{github|cloudflare}`, `DELETE /api/connections/:id`.
+Teste de integração com Postgres real: `UOB_TEST_PG="-h /tmp -p 5544 -U pgu" npm test`.

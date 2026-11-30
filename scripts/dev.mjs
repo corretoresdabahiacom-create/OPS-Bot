@@ -1,0 +1,19 @@
+// Sobe API (Worker local) + painel e prepara arquivos locais automaticamente.
+import { existsSync, writeFileSync, copyFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+if (!existsSync('apps/api/.dev.vars')) {
+  writeFileSync('apps/api/.dev.vars', `VAULT_KEY=${randomBytes(32).toString('base64')}\n`);
+  console.log('[setup] VAULT_KEY gerada em apps/api/.dev.vars (local, não versionado).');
+}
+if (!existsSync('apps/web/.env.local')) { copyFileSync('apps/web/.env.example', 'apps/web/.env.local'); console.log('[setup] apps/web/.env.local criado.'); }
+const run = (name, args, cwd) => {
+  const p = spawn('npx', args, { cwd, shell: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const out = (d) => String(d).split('\n').filter(Boolean).forEach((l) => console.log(`[${name}] ${l}`));
+  p.stdout.on('data', out); p.stderr.on('data', out);
+  p.on('exit', (c) => console.log(`[${name}] encerrou (${c})`));
+  return p;
+};
+const api = run('api', ['wrangler', 'dev', '--port', '8787'], 'apps/api');
+const web = run('web', ['vite'], 'apps/web');
+process.on('SIGINT', () => { api.kill(); web.kill(); process.exit(0); });

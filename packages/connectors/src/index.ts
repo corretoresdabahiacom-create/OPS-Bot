@@ -1,11 +1,18 @@
 import type { SupabaseAccount, SupabaseProjectInfo } from '@uob/contracts';
+export * from './migrator';
+export * from './verify';
+export { MIGRATIONS } from './migrations.generated';
 
 export const SUPABASE_API = 'https://api.supabase.com';
 export const isSupabasePat = (t: string) => /^sbp_[A-Za-z0-9_]{20,}$/.test(t.trim());
 
 /** Cliente mínimo da Supabase Management API. O token só existe dentro do backend. */
 export class SupabaseManagement {
-  constructor(private token: string, private fetcher: typeof fetch = fetch) {}
+  private fetcher: typeof fetch;
+  constructor(private token: string, fetcher: typeof fetch = fetch) {
+    // Envolve o fetch: em Workers, chamar fetch com `this` diferente lança "Illegal invocation".
+    this.fetcher = ((i: RequestInfo | URL, n?: RequestInit) => fetcher(i, n)) as typeof fetch;
+  }
   private async get<T>(path: string): Promise<T> {
     const r = await this.fetcher(`${SUPABASE_API}${path}`, { headers: { authorization: `Bearer ${this.token}` } });
     if (r.status === 401 || r.status === 403) throw new Error('Token Supabase inválido ou sem permissão.');
@@ -16,6 +23,15 @@ export class SupabaseManagement {
   async projects(): Promise<SupabaseProjectInfo[]> {
     const list = await this.get<{ id: string; name: string; region: string; status: string; organization_id: string }[]>('/v1/projects');
     return list.map((p) => ({ ref: p.id, name: p.name, region: p.region, status: p.status, organizationId: p.organization_id }));
+  }
+  async query(ref: string, sql: string): Promise<Record<string, unknown>[]> {
+    const r = await this.fetcher(`${SUPABASE_API}/v1/projects/${encodeURIComponent(ref)}/database/query`, {
+      method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ query: sql }),
+    });
+    if (r.status === 401 || r.status === 403) throw new Error('Token Supabase sem permissão neste projeto.');
+    if (!r.ok) throw new Error(`Supabase rejeitou o SQL (${r.status}): ${(await r.text()).slice(0, 400)}`);
+    const j = await r.json();
+    return Array.isArray(j) ? (j as Record<string, unknown>[]) : [];
   }
 }
 
