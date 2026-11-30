@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Approval, AuditEntry, AutonomyMode, Decision, Environment, Operation, OperationKind, PolicyRule, Provider, SystemState } from '@uob/contracts';
 import SupabaseAccounts from './SupabaseAccounts';
+import { sb } from './supabase';
 import { AuditLog, consumeApproval, createApproval, evaluate, transitionState, validateCommand } from '@uob/security';
 
 /* Estado real desta sessão (sem dados fictícios). Persistência no Supabase entra na Fase 2b. */
@@ -21,9 +22,9 @@ const RISK_COLOR = { R1: 'text-acid border-acid/40', R2: 'text-neon border-neon/
 type Tab = 'dash' | 'supabase' | 'policy' | 'approvals' | 'lea' | 'audit' | 'sovereign';
 type Pending = { op: Operation; decision: Decision; approval?: Approval };
 
-export default function App() {
+export function Console({ orgId, userId, initialState, onSignOut }: { orgId: string; userId: string; initialState: SystemState; onSignOut: () => void }) {
   const [tab, setTab] = useState<Tab>('dash');
-  const [state, setState] = useState<SystemState>('ACTIVE');
+  const [state, setState] = useState<SystemState>(initialState);
   const [mode, setMode] = useState<AutonomyMode>('advanced');
   const [rules] = useState<PolicyRule[]>([
     { id: 'dev-reversible', effect: 'allow', kinds: ['branch.create', 'code.change', 'test.run', 'migration.create'], environments: ['development', 'local'] },
@@ -51,6 +52,7 @@ export default function App() {
         <div className="mt-auto glass rounded-xl p-3 font-mono text-xs">
           <div className="text-slate-500">SISTEMA</div>
           <div className={`flex items-center gap-2 mt-1 ${STATE_COLOR[state]}`}><span className="w-2 h-2 rounded-full bg-current pulse" />{state}</div>
+          <button onClick={onSignOut} className="mt-3 w-full text-[11px] text-slate-500 hover:text-alert">Sair</button>
         </div>
       </aside>
 
@@ -86,7 +88,11 @@ export default function App() {
         {tab === 'sovereign' && <Sovereign state={state} onChange={async (next) => {
           const r = transitionState(state, next, OWNER);
           await record(OWNER.id, `state:${r.reason}`, 'system', r.ok ? 'ok' : 'denied');
-          if (r.ok) setState(r.state);
+          if (r.ok) {
+            const { data, error } = await sb.from('system_state').update({ state: r.state, changed_by: userId }).eq('org_id', orgId).select('state');
+            if (error || !data?.length) { await record(OWNER.id, 'state:persistência negada', 'system', 'denied'); alertBox(error?.message ?? 'Banco recusou (requer MFA/aal2).'); }
+            else setState(data[0]!.state as SystemState);
+          }
         }} onAgentAttempt={async () => {
           const r = transitionState(state, 'ACTIVE', AGENT);
           await record(AGENT.id, 'state:tentativa de agente', 'system', 'denied');

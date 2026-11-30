@@ -17,7 +17,8 @@ docs/               Constituição (+ hash), status, arquitetura, segurança
 npm install
 npm test          # 35 testes
 npm run typecheck
-npm run dev       # painel em http://localhost:5173
+copy apps\web\.env.example apps\web\.env.local   # 1x: URL + chave publishable
+npm run dev       # painel em http://localhost:5173 (login + MFA)
 cd apps/api; npx wrangler dev   # API local
 ```
 
