@@ -31,3 +31,6 @@ cd apps/api
 npx wrangler dev                   # http://localhost:8787
 ```
 
+
+## Iniciar (Windows) — um clique
+Dê dois cliques em `iniciar.bat`: atualiza o bot a partir do GitHub (preservando `.env.local` e `.dev.vars`), instala dependências e abre o painel.
