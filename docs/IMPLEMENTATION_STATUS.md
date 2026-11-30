@@ -1,18 +1,16 @@
-# Status de implementação (evidências: `npm test`, `npm run typecheck`, `npm run build`)
+# Status de implementação (evidência: `npm test` 51 testes, `npm run typecheck`, `npm run build`, CI + deploy verdes)
 
-| Fase | Status | Evidência / pendência |
+| Fase | Status | Situação |
 |---|---|---|
-| 0 Auditoria | ✅ | Ambiente vazio: projeto criado do zero, sem conflitos. |
-| 1 Fundação | ✅ | Monorepo, TS strict, build Vite ok, Worker com health check. Pendente: CI no GitHub (Fase 3). |
-| 2 Segurança | ◐ | **Implementado e testado:** R1–R4, políticas (deny vence, expiração, custo), aprovações (uso único, expiração, fingerprint), auditoria encadeada, kill switch, anti-autoelevação, redação, validador LEA. **Escrito, não aplicado:** migration 0001 (RLS/RBAC/MFA). **Falta (2b):** Supabase Auth no painel, Credential Broker com Vault, persistência de estado/auditoria, testes RLS em projeto real. |
-| 3 GitHub | ○ | Requer GitHub App criado pelo proprietário. |
-| 4 Supabase | ◐ | Multi-conta implementada (cofre, capacidade, vínculo, revogação; 7 testes). Falta: OAuth, migrations/Auth/RLS nos projetos do usuário. |
-| 5 Cloudflare | ○ | Requer token com escopo mínimo. |
-| 6 Execution Engine | ○ | Workflows + Queues + idempotência. |
-| 7 Runners + LEA | ○ | Regras do LEA prontas em packages/security; falta o serviço Windows. |
-| 8 Orquestrador | ○ | LLM adapter (Claude API) + agentes dinâmicos. |
+| 0 Auditoria | ✅ | Projeto criado do zero. |
+| 1 Fundação | ✅ | Monorepo, TS strict, CI, deploy automático (GitHub Actions) no Worker `ops-bot`. |
+| 2 Segurança | ✅ | R1–R4, políticas, aprovações (uso único/expiração/fingerprint), kill switch, anti-autoelevação, redação, validador LEA; RLS/MFA(aal2) testados em Postgres real; auditoria encadeada **persistente no banco** (0004). |
+| 3 GitHub | ◐ | Conexão por token (várias contas, escolha de repositório, secrets e deploy automáticos). **Falta:** GitHub App/OAuth, abrir branch/PR. |
+| 4 Supabase | ✅ | Várias contas, cofre AES-GCM, migrations automáticas com verificação, vínculo projeto→conta. (OAuth opcional.) |
+| 5 Cloudflare | ◐ | Token de usuário/conta, publicação automática. **Falta:** DNS/rotas/Workers de projetos do usuário. |
+| 6 Execution Engine | ○ | Executar operações aprovadas (branch, PR, migration, deploy) com política+aprovação+auditoria. |
+| 7 Runners + LEA | ○ | Regras prontas; falta o serviço Windows. |
+| 8 Orquestrador | ○ | Chat + agentes (precisa de chave da Claude API). |
 | 9 Browser | ○ | — |
-| 10 UI | ◐ | Painel com dados reais da sessão; sem chat e sem backend persistente. |
-| 11 Produção | ○ | — |
-
-Nada foi publicado, nenhuma conta externa foi alterada, nenhuma migration foi executada.
+| 10 UI | ◐ | Painel ao vivo, responsivo; falta chat. |
+| 11 Produção | ◐ | CI/CD ok; falta auditoria fail-closed em R3/R4, limites de taxa, backups, alertas. |

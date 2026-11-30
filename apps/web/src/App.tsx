@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { Approval, AuditEntry, AutonomyMode, Decision, Environment, Operation, OperationKind, PolicyRule, Provider, SystemState } from '@uob/contracts';
+import type { Approval, AuditEntry, AutonomyMode, Decision, Environment, Operation, OperationKind, PolicyRule, Provider, ProviderConnection, SupabaseAccount, SystemState } from '@uob/contracts';
 import Wizard from './Wizard';
 import SupabaseAccounts from './SupabaseAccounts';
 import { sb } from './supabase';
+import { api } from './api';
 import { AuditLog, consumeApproval, createApproval, evaluate, transitionState, validateCommand } from '@uob/security';
 
 /* Estado real desta sessão (sem dados fictícios). Persistência no Supabase entra na Fase 2b. */
@@ -12,10 +13,10 @@ const audit = new AuditLog();
 interface DbAudit { seq: number; at: string; actor: string; action: string; resource: string; result: string; hash: string }
 
 const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
-  ['0', 'Auditoria e plano', 'done'], ['1', 'Fundação e infraestrutura', 'done'], ['2', 'Segurança, identidade, autorização', 'partial'],
-  ['3', 'GitHub Connector', 'todo'], ['4', 'Supabase Connector', 'todo'], ['5', 'Cloudflare Connector', 'todo'],
+  ['0', 'Auditoria e plano', 'done'], ['1', 'Fundação e infraestrutura', 'done'], ['2', 'Segurança, identidade, autorização', 'done'],
+  ['3', 'GitHub Connector', 'partial'], ['4', 'Supabase Connector', 'done'], ['5', 'Cloudflare Connector', 'partial'],
   ['6', 'Execution Engine', 'todo'], ['7', 'Runners isolados + LEA', 'todo'], ['8', 'Orquestrador multiagente', 'todo'],
-  ['9', 'Browser / Computer Use', 'todo'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'todo'],
+  ['9', 'Browser / Computer Use', 'todo'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
 ];
 const KINDS: OperationKind[] = ['read', 'branch.create', 'code.change', 'test.run', 'migration.create', 'deploy', 'migration.apply', 'dns.change', 'secret.write', 'database.delete', 'repo.delete', 'billing.purchase', 'policy.change', 'permission.self_grant'];
 const STATE_COLOR: Record<SystemState, string> = { ACTIVE: 'text-acid', PAUSED: 'text-warn', DISABLED: 'text-alert', EMERGENCY_LOCKDOWN: 'text-alert' };
@@ -70,7 +71,13 @@ export function Console({ orgId, userId, initialState, onSignOut }: { orgId: str
         </div>
       </aside>
 
-      <main className="flex-1 p-6 md:p-10 max-w-7xl">
+      <main className="flex-1 min-w-0 p-4 md:p-10 max-w-7xl">
+        <nav className="md:hidden -mx-4 -mt-4 mb-6 px-3 py-2 flex gap-2 overflow-x-auto border-b border-neon/10 bg-void/90 sticky top-0 z-40 backdrop-blur">
+          {nav.map(([id, label, icon]) => (
+            <button key={id} onClick={() => setTab(id)} className={`shrink-0 px-3 py-2 rounded-lg font-mono text-xs border ${tab === id ? 'bg-neon/10 text-neon border-neon/40' : 'text-slate-400 border-white/10'}`}>{icon} {label}</button>
+          ))}
+          <button onClick={onSignOut} className="shrink-0 px-3 py-2 rounded-lg font-mono text-xs text-slate-500 border border-white/10">Sair</button>
+        </nav>
         <header className="flex flex-wrap items-end justify-between gap-4 mb-8">
           <div>
             <div className="font-mono text-xs text-plasma tracking-widest">// {nav.find((n) => n[0] === tab)![1].toUpperCase()}</div>
@@ -131,7 +138,18 @@ function Card({ title, children, className = '' }: { title?: string; children: R
 
 function Dashboard({ state, pending, log }: { state: SystemState; pending: number; log: number }) {
   const done = PHASES.filter((p) => p[2] === 'done').length;
-  const conns: [string, string][] = [['GitHub', 'Fase 3'], ['Supabase (multi-conta)', 'ver aba Contas'], ['Cloudflare', 'Fase 5'], ['LEA · PowerShell', 'Fase 7'], ['Claude API', 'Fase 8']];
+  const [live, setLive] = useState<{ sb: SupabaseAccount[]; conns: ProviderConnection[] } | null>(null);
+  const [liveErr, setLiveErr] = useState('');
+  useEffect(() => { (async () => { try { setLive({ sb: await api<SupabaseAccount[]>('/api/supabase/accounts'), conns: await api<ProviderConnection[]>('/api/connections') }); } catch (e) { setLiveErr((e as Error).message); } })(); }, []);
+  const act = <T extends { status: string }>(l: T[]) => l.filter((x) => x.status === 'active').length;
+  const row = (name: string, n: number | null, todo: string): [string, string, boolean] => [name, n === null ? todo : n > 0 ? `${n} conta(s) conectada(s)` : 'não conectado · use o Assistente', Boolean(n && n > 0)];
+  const conns = [
+    row('GitHub', live ? act(live.conns.filter((c) => c.provider === 'github')) : null, 'carregando…'),
+    row('Supabase (multi-conta)', live ? act(live.sb) : null, 'carregando…'),
+    row('Cloudflare', live ? act(live.conns.filter((c) => c.provider === 'cloudflare')) : null, 'carregando…'),
+    ['LEA · PowerShell', 'não conectado · Fase 7', false] as [string, string, boolean],
+    ['Claude API', 'não conectado · Fase 8', false] as [string, string, boolean],
+  ];
   return (
     <div className="grid gap-5 lg:grid-cols-3">
       {[['ESTADO', state, STATE_COLOR[state]], ['APROVAÇÕES', String(pending), 'text-warn'], ['EVENTOS AUDITADOS', String(log), 'text-plasma']].map(([k, v, c]) => (
@@ -151,13 +169,14 @@ function Dashboard({ state, pending, log }: { state: SystemState; pending: numbe
       </Card>
       <Card title="CONTAS CONECTADAS">
         <ul className="space-y-2 font-mono text-sm">
-          {conns.map(([n, f]) => (
-            <li key={n} className="flex justify-between items-center border-b border-white/5 pb-2">
-              <span>{n}</span><span className="text-xs text-slate-500">não conectado · {f}</span>
+          {conns.map(([n, t, ok]) => (
+            <li key={n} className="flex justify-between items-center border-b border-white/5 pb-2 gap-3">
+              <span>{n}</span><span className={`text-xs text-right ${ok ? 'text-acid' : 'text-slate-500'}`}>{ok ? '● ' : ''}{t}</span>
             </li>
           ))}
         </ul>
-        <p className="text-xs text-slate-500 mt-4">Conexões reais via OAuth/GitHub App serão habilitadas nos conectores. Nenhuma senha ou token é solicitado pelo chat.</p>
+        {liveErr && <p className="text-xs text-alert mt-3">✕ {liveErr}</p>}
+        <p className="text-xs text-slate-500 mt-4">Tokens ficam cifrados no cofre e nunca voltam ao navegador. Nenhuma senha ou token é solicitado pelo chat.</p>
       </Card>
     </div>
   );
