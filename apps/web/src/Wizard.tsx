@@ -115,7 +115,7 @@ export default function Wizard() {
           {mig?.some((m) => m.state === 'diverged') && <p className="text-alert">Uma migration já aplicada foi alterada. Por segurança o bot não aplica nada até você revisar.</p>}
           {mig && pending > 0 && !mig.some((m) => m.state === 'diverged') &&
             <button disabled={busy} onClick={() => { if (confirm(`Aplicar ${pending} migration(s) no projeto selecionado? Cada uma roda em transação única.`)) run(async () => { await api(`/api/supabase/accounts/${accId}/migrations`, 'POST', { projectRef: ref }); await checkMig(); }, 'Migrations aplicadas e verificadas.'); }} className="px-5 py-2.5 rounded-lg border border-acid/40 text-acid hover:bg-acid/10">Aplicar {pending} pendente(s)</button>}
-          {dbOk && <p className="text-acid">Banco pronto. Falta só criar sua organização no primeiro login (com MFA).</p>}
+          {dbOk && <p className="text-acid">Banco pronto: todas as migrations aplicadas e verificadas.</p>}
         </>}
       </Step>
 
