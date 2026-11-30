@@ -1,3 +1,4 @@
+import { redact } from '@uob/security';
 type F = typeof fetch;
 export const ANTHROPIC_MODEL = 'claude-sonnet-5-5';
 const URL_ = 'https://api.anthropic.com/v1/messages';
@@ -20,7 +21,12 @@ export async function askClaude(key: string, system: string, messages: ChatMsg[]
   const r = await f(URL_, { method: 'POST', headers: H(key), body: JSON.stringify({ model: ANTHROPIC_MODEL, max_tokens: Math.min(maxTokens, 4000), system, messages }) });
   if (r.status === 401 || r.status === 403) throw new Error('A chave da Claude API foi recusada (revogada ou sem crédito). Conecte outra no chat.');
   if (r.status === 429) throw new Error('Limite de uso da Claude API atingido (429). Tente em instantes.');
-  if (!r.ok) throw new Error(`Claude API respondeu ${r.status}.`);
+  if (!r.ok) {
+    const raw = await r.text().catch(() => '');
+    let why = ''; try { why = (JSON.parse(raw) as { error?: { message?: string } }).error?.message ?? ''; } catch { /* sem JSON */ }
+    const hint = /credit balance/i.test(why) ? ' Adicione crédito em console.anthropic.com → Plans & Billing.' : '';
+    throw new Error(`Claude API respondeu ${r.status}${why ? `: ${redact(why).slice(0, 220)}` : ''}.${hint}`);
+  }
   const j = (await r.json()) as { content?: { type: string; text?: string }[] };
   return (j.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
 }
