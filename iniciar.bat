@@ -12,7 +12,14 @@ if exist ".git" (
 )
 
 echo [2/3] Instalando dependencias...
-call npm install --no-audit --no-fund || (echo Falha no npm install. & pause & exit /b 1)
+call npm install --no-audit --no-fund || goto reinstall
+call node -e "require('wrangler/package.json');require('cloudflare')" >nul 2>&1 && goto start
+:reinstall
+echo Instalacao incompleta ou corrompida. Refazendo do zero (pode levar 1-2 minutos)...
+if exist node_modules rmdir /s /q node_modules
+call npm cache verify >nul 2>&1
+call npm install --no-audit --no-fund || (echo Falha no npm install. Se persistir, adicione esta pasta as exclusoes do antivirus ^(Windows Defender^) e rode de novo. & pause & exit /b 1)
+:start
 
 echo [3/3] Iniciando... abra http://localhost:5173
 call npm run dev
