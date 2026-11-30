@@ -58,7 +58,8 @@ jobs:
             }
           } catch (e) {
             const m = String(e && e.message || e).split('\n')[0].slice(0, 200);
-            stop('ui_changed', 'A interface não respondeu como esperado na ação ' + n + ' (' + (plan.actions[n - 1] || {}).do + '): ' + m.replace(/[Tt]imeout/g, 'tempo'));
+            const seen = await page.evaluate(() => (document.body ? document.body.innerText : '(sem body)').slice(0, 160)).catch(() => '?');
+            stop('ui_changed', 'A interface não respondeu como esperado na ação ' + n + ' (' + (plan.actions[n - 1] || {}).do + '): ' + m.replace(/[Tt]imeout/g, 'tempo') + ' | a página mostra: ' + JSON.stringify(seen));
           }
           out.title = await page.title().catch(() => ''); out.url = page.url();
           out.shots = [];
