@@ -17,8 +17,8 @@ export async function verifyAnthropic(key: string, f: F): Promise<{ ok: boolean;
 
 export interface ChatMsg { role: 'user' | 'assistant'; content: string }
 /** Adaptador de LLM: texto in → texto out. Limites de tokens aplicados aqui. */
-export async function askClaude(key: string, system: string, messages: ChatMsg[], f: F, maxTokens = 1500): Promise<string> {
-  const r = await f(URL_, { method: 'POST', headers: H(key), body: JSON.stringify({ model: ANTHROPIC_MODEL, max_tokens: Math.min(maxTokens, 4000), system, messages }) });
+export async function askClaude(key: string, system: string, messages: ChatMsg[], f: F, maxTokens = 1500, model: string = ANTHROPIC_MODEL, usage?: { inTok: number; outTok: number }): Promise<string> {
+  const r = await f(URL_, { method: 'POST', headers: H(key), body: JSON.stringify({ model, max_tokens: Math.min(maxTokens, 4000), system, messages }) });
   if (r.status === 401 || r.status === 403) throw new Error('A chave da Claude API foi recusada (revogada ou sem crédito). Conecte outra no chat.');
   if (r.status === 429) throw new Error('Limite de uso da Claude API atingido (429). Tente em instantes.');
   if (!r.ok) {
@@ -27,7 +27,8 @@ export async function askClaude(key: string, system: string, messages: ChatMsg[]
     const hint = /credit balance/i.test(why) ? ' Adicione crédito em console.anthropic.com → Plans & Billing.' : '';
     throw new Error(`Claude API respondeu ${r.status}${why ? `: ${redact(why).slice(0, 220)}` : ''}.${hint}`);
   }
-  const j = (await r.json()) as { content?: { type: string; text?: string }[] };
+  const j = (await r.json()) as { content?: { type: string; text?: string }[]; usage?: { input_tokens?: number; output_tokens?: number } };
+  if (usage) { usage.inTok += j.usage?.input_tokens ?? 0; usage.outTok += j.usage?.output_tokens ?? 0; }
   return (j.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
 }
 

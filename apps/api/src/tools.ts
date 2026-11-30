@@ -15,10 +15,14 @@ const badRepo = (p: Record<string, unknown>) => (REPO.test(String(p.repo ?? ''))
 const badBranch = (b: unknown) => (BRANCH.test(String(b ?? '')) && !String(b).includes('..') && !String(b).endsWith('/') ? null : 'branch inválida');
 /** Arquivos que dariam ao bot poder de alterar a própria pipeline/credenciais: proibidos nesta ferramenta. */
 const PROTECTED = [/^\.github\//i, /^wrangler\.toml$/i, /(^|\/)\.env/i, /^scripts\//i, /(^|\/)package\.json$/i];
-const badPath = (p: unknown) => {
+/** No repositório do PRÓPRIO bot, os componentes soberanos nunca são editáveis por agentes (segurança, motor, API, migrations, Constituição). */
+const SELF_PROTECTED = [/^packages\/(security|engine)\//i, /^apps\/api\//i, /^migrations\//i, /^docs\/(UNIVERSAL_OPS_CONSTITUTION|CONSTITUTION|SECURITY)/i, /^(package-lock\.json|tsconfig\.json|iniciar\.bat)$/i];
+export const isSelf = (repo: unknown, self?: string) => Boolean(self) && String(repo ?? '').toLowerCase() === self!.toLowerCase();
+const badPath = (p: unknown, repo?: unknown, self?: string) => {
   const s = String(p ?? '');
-  if (!s || s.length > 200 || s.startsWith('/') || s.split('/').some((x) => x === '..' || x === '.' || x === '')) return 'caminho inválido';
-  return PROTECTED.some((r) => r.test(s)) ? 'caminho protegido: pipeline, scripts, .env, package.json e wrangler.toml exigem alteração manual' : null;
+  if (!s || s.length > 200 || /[%\\\u0000-\u001f]/.test(s) || s.startsWith('/') || s.split('/').some((x) => x === '..' || x === '.' || x === '')) return 'caminho inválido';
+  if (PROTECTED.some((r) => r.test(s))) return 'caminho protegido: pipeline, scripts, .env, package.json e wrangler.toml exigem alteração manual';
+  return isSelf(repo, self) && SELF_PROTECTED.some((r) => r.test(s)) ? 'componente soberano do próprio bot: só o proprietário altera, manualmente' : null;
 };
 const first = (...e: (string | null)[]) => e.find(Boolean) ?? null;
 const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
@@ -29,7 +33,7 @@ export const RUNNER_YML = RUNNER_SOURCE;
 export const BROWSER_YML = BROWSER_SOURCE;
 const WORKFLOWS: [string, string][] = [[RUNNER_FILE, RUNNER_YML], [BROWSER_FILE, BROWSER_YML]];
 
-export function buildTools(ports: Ports): Registry {
+export function buildTools(ports: Ports, selfRepo?: string): Registry {
   const gh = async (path: string, init: RequestInit = {}) => {
     const token = await ports.github();
     return ports.fetcher(`https://api.github.com${path}`, { ...init, headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'content-type': 'application/json', 'user-agent': 'uob' } });
@@ -69,7 +73,7 @@ export function buildTools(ports: Ports): Registry {
       verify: async (p) => branchExists(String(p.repo), String(p.branch)) }),
 
     T({ id: 'github.file.put', label: 'Gravar arquivo em branch', kind: 'code.change', provider: 'github', environment: 'development', params: 'repo, branch, path, content, message?',
-      validate: (p) => first(badRepo(p), badBranch(p.branch), badPath(p.path), typeof p.content === 'string' && p.content.length <= 200_000 ? null : 'content inválido (texto até 200 KB)', ['main', 'master'].includes(String(p.branch)) ? 'não grave direto em main: use uma branch e abra um PR' : null),
+      validate: (p) => first(badRepo(p), badBranch(p.branch), badPath(p.path, p.repo, selfRepo), typeof p.content === 'string' && p.content.length <= 200_000 ? null : 'content inválido (texto até 200 KB)', ['main', 'master'].includes(String(p.branch)) ? 'não grave direto em main: use uma branch e abra um PR' : null),
       resource: (p) => `${p.repo}#${p.branch}:${p.path}`,
       run: async (p) => {
         const cur = await fileText(String(p.repo), String(p.path), String(p.branch));
@@ -124,7 +128,7 @@ export function buildTools(ports: Ports): Registry {
       verify: async (_p, r) => (r as { conclusion?: string }).conclusion === 'success' }),
 
     T({ id: 'github.runner.install', label: 'Instalar runner e navegador no repositório (em branch)', kind: 'config.prod', provider: 'github', environment: 'production', params: 'repo, branch',
-      validate: (p) => first(badRepo(p), badBranch(p.branch), ['main', 'master'].includes(String(p.branch)) ? 'use uma branch e abra PR' : null), resource: (p) => `${p.repo}#${p.branch}: .github/workflows/{${WORKFLOWS.map((w) => w[0]).join(',')}}`,
+      validate: (p) => first(badRepo(p), badBranch(p.branch), ['main', 'master'].includes(String(p.branch)) ? 'use uma branch e abra PR' : null, isSelf(p.repo, selfRepo) ? 'o runner do próprio bot só o proprietário altera' : null), resource: (p) => `${p.repo}#${p.branch}: .github/workflows/{${WORKFLOWS.map((w) => w[0]).join(',')}}`,
       run: async (p) => {
         for (const [name, yml] of WORKFLOWS) {
           const path = `/repos/${p.repo}/contents/.github/workflows/${name}`;

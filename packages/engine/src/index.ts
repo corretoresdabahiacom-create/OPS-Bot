@@ -107,6 +107,16 @@ export function cancelTask(task: Task): void {
   task.pendingAudit.push({ action: 'engine.cancel', resource: task.id, result: 'ok' });
 }
 
+/** Dead-letter: reprocessa uma tarefa que falhou. Etapas falhas/bloqueadas voltam à fila e exigem NOVA aprovação (a anterior já foi consumida). */
+export function retryFailed(task: Task): void {
+  if (!['failed', 'intervention_required'].includes(task.state)) throw new Error('Só tarefas que falharam ou pedem intervenção podem ser reprocessadas.');
+  for (const s of task.steps) if (['failed', 'blocked', 'running'].includes(s.status)) {
+    s.status = 'pending'; s.attempts = 0; s.error = undefined; s.intervention = false; s.approval = undefined; s.approved = false; s.unconfirmed = false; s.nextAt = undefined; s.waitUntil = undefined; s.startedAt = undefined; s.opId = crypto.randomUUID(); s.key = `${task.id}:${s.id}:r${Date.now().toString(36)}`;
+  }
+  task.state = 'running'; task.deadLetter = false;
+  task.pendingAudit.push({ action: 'engine.reprocessar', resource: task.id, result: 'ok' });
+}
+
 /* ───────── Execução ───────── */
 const RECOVERABLE = /\b(5\d\d|429|timeout|timed out|ECONN\w*|rate.?limit|temporar\w*|network)\b/i;
 class Timeout extends Error {}
@@ -133,7 +143,8 @@ async function finishStep(task: Task, s: Step, tool: Tool, result: unknown, info
 
 async function runStep(task: Task, s: Step, d: Deps): Promise<void> {
   const now = d.now ?? Date.now;
-  const tool = d.tools[s.tool]!;
+  const tool = d.tools[s.tool];
+  if (!tool) { s.status = 'failed'; s.error = `Ferramenta desabilitada ou inexistente: ${s.tool}.`; return; }
   const info = (): StepInfo => ({ key: s.key, attempt: s.attempts, startedAt: s.startedAt ?? now() });
   try {
     // 1. Política (kill switch + risco). Nada executa sem passar por aqui.

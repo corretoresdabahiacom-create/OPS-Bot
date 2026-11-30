@@ -43,3 +43,18 @@ Pacote `@uob/engine` + `apps/api/src/tools.ts`.
 - Ferramentas: `browser.read` (R1: goto/espera/extração/screenshot, sem cliques) e `browser.act` (R2, com aprovação: click/fill/press). Ações **declarativas** (nada de JS livre). Cliques que aceitam termos/enviam/pagam/apagam exigem `confirm:true`; campos de senha/token/código/cartão e valores com cara de segredo são recusados; CAPTCHA detectado → "precisa de você"; página fora do escopo → bloqueado; elemento não encontrado → "interface mudou, reavalie" (sem retry).
 - Evidências: até 3 capturas JPEG, guardadas no cofre e exibidas na tarefa (`/api/evidence/:id`, só dono).
 - **Limites**: sem login (o bot não recebe senhas nem contorna MFA), então painéis autenticados não são automatizados; o plano é do chat, sem loop visual (o modelo não "vê" a página); APIs oficiais continuam sendo a 1ª opção; Cloudflare Browser Rendering não usado.
+
+## Fase 10 — Dashboard e Chat operacional (parcial, dados reais)
+- Dashboard (`GET /api/overview`): estado do sistema, modo, tarefas por estado, aprovações pendentes, tarefas recentes, uso de Claude (hoje/mês), conexões, contas Supabase e vínculos. **Nenhum dado fictício**: o que não existe aparece vazio.
+- Abas: Dashboard, Chat (com anexos de texto tratados como dado), Tarefas (filtros, evidências, "Reprocessar" para dead-letter), Aprovações, Conexões, Contas Supabase, Executor Local, Auditoria (cadeia verificável no banco), Controle Soberano, Configurações (modo, limites/modelo do Claude, ferramentas on/off, regras R1–R4).
+- Fonte única do estado do sistema: KV (`config:state`), espelhado best-effort no banco. A UI antiga que gravava só no banco foi removida.
+- **Falta**: aprovação pelo celular (push), vigia automático, criação automática de projeto Supabase, testes E2E de UI.
+
+## Soberania (itens 5–11 do spec)
+- Estados ACTIVE/PAUSED/DISABLED/EMERGENCY_LOCKDOWN com falha fechada (leitura falha ⇒ LOCKDOWN). PAUSED bloqueia uso autônomo; DISABLED/LOCKDOWN bloqueiam qualquer uso de credencial do cofre.
+- Reativação só pelo dono (MFA aal2), nunca por agente, e só se a integridade passar (hash da Constituição embutida + cadeia de auditoria); falha é negada (409) e auditada.
+- Regras `allow` nunca cobrem ações soberanas; o modelo não altera política nem aprova.
+- Autoaperfeiçoamento: no repositório do próprio bot, escritas em segurança/motor/API/migrations/docs de segurança/lockfile são negadas; instalar runner no próprio repo é negado; caminhos com `%`, `\` ou controle são rejeitados.
+- Claude: chave só no cofre; modelo, teto diário e teto mensal de tokens configuráveis pelo dono; uso contabilizado.
+- Testes obrigatórios: suíte "SOBERANIA" (34 testes na API, com verificação por mutação: desligar cada proteção faz o teste falhar).
+- **Lacunas honestas**: serviço LEA (Windows) inexistente; revogação de sessões Supabase em DISABLED não é possível com as credenciais atuais; não há caminho administrativo independente do Worker; KV não é transacional; um único agente (sem auditor independente); Cloudflare Queues/Workflows não usados.

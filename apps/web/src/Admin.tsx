@@ -1,0 +1,187 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import type { ProviderConnection } from '@uob/contracts';
+import { api } from './api';
+
+export function Card({ title, children, className = '' }: { title?: string; children: ReactNode; className?: string }) {
+  return (
+    <section className={`glass rounded-2xl p-5 ${className}`}>
+      {title && <h2 className="font-display text-xs tracking-[.3em] text-neon/80 mb-4">{title}</h2>}
+      {children}
+    </section>
+  );
+}
+type St = 'ACTIVE' | 'PAUSED' | 'DISABLED' | 'EMERGENCY_LOCKDOWN';
+export const STATE_COLOR: Record<string, string> = { ACTIVE: 'text-acid', PAUSED: 'text-warn', DISABLED: 'text-alert', EMERGENCY_LOCKDOWN: 'text-alert' };
+const STATE_LABEL: Record<string, string> = { ACTIVE: 'Ativo', PAUSED: 'Pausado', DISABLED: 'Desativado', EMERGENCY_LOCKDOWN: 'Lockdown de emergência' };
+
+interface Overview {
+  state: St; mode: string;
+  tasks: { total: number; running: number; awaiting: number; failed: number; done: number };
+  approvals: { taskId: string; taskTitle: string; stepId: string; tool: string; risk?: string; reason?: string; params: Record<string, unknown> }[];
+  recent: { id: string; title: string; state: string; at: number; origin?: string }[];
+  usage: { today: { calls: number; inTok: number; outTok: number }; month: { calls: number; inTok: number; outTok: number }; llm: { enabled: boolean; model: string; dailyCap: number; monthlyTokenCap: number } };
+  connections: { id: string; provider: string; label: string; status: string }[];
+  accounts: { label: string; status: string; used: number; limit: number }[];
+  bindings: { projectId: string; projectRef: string }[];
+}
+export function useOverview(every = 10000) {
+  const [d, setD] = useState<Overview | null>(null); const [err, setErr] = useState('');
+  const load = useCallback(async () => { try { setD(await api<Overview>('/api/overview')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
+  useEffect(() => { void load(); const i = setInterval(load, every); return () => clearInterval(i); }, [load, every]);
+  return { d, err, load };
+}
+const fmtN = (n: number) => n.toLocaleString('pt-BR');
+const Stat = ({ label, value, tone = 'text-white', hint }: { label: string; value: ReactNode; tone?: string; hint?: string }) => (
+  <Card><div className="font-mono text-[11px] text-slate-500 tracking-widest">{label}</div><div className={`font-display text-3xl mt-2 ${tone}`}>{value}</div>{hint && <div className="font-mono text-[11px] text-slate-500 mt-1">{hint}</div>}</Card>
+);
+const Loading = ({ err }: { err: string }) => err ? <p role="alert" className="font-mono text-sm text-alert">✕ {err}</p> : <p aria-busy="true" className="font-mono text-sm text-slate-400 animate-pulse">Carregando dados reais…</p>;
+
+export function Dashboard({ phases }: { phases: [string, string, string][] }) {
+  const { d, err } = useOverview();
+  if (!d) return <Loading err={err} />;
+  const pct = (a: number, b: number) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
+  const tokM = d.usage.month.inTok + d.usage.month.outTok;
+  return (
+    <div className="space-y-5">
+      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <Stat label="ESTADO" value={STATE_LABEL[d.state]} tone={STATE_COLOR[d.state]} hint={`modo ${d.mode === 'conservative' ? 'conservador' : d.mode}`} />
+        <Stat label="APROVAÇÕES PENDENTES" value={d.tasks.awaiting ? d.approvals.length : 0} tone={d.approvals.length ? 'text-warn' : 'text-white'} />
+        <Stat label="FALHAS" value={d.tasks.failed} tone={d.tasks.failed ? 'text-alert' : 'text-white'} hint="tarefas que falharam ou pedem você" />
+        <Stat label="TAREFAS" value={d.tasks.total} hint={`${d.tasks.done} concluídas · ${d.tasks.running} em andamento`} />
+      </div>
+      <div className="grid lg:grid-cols-3 gap-4">
+        <Card title="CONSUMO DA CLAUDE API">
+          <div className="font-mono text-xs space-y-3">
+            <div>Modelo: <span className="text-neon">{d.usage.llm.model}</span> {!d.usage.llm.enabled && <span className="text-warn">(desativada)</span>}</div>
+            <div>Hoje: {d.usage.today.calls}/{d.usage.llm.dailyCap} mensagens
+              <div className="h-1.5 rounded bg-white/5 mt-1"><div className="h-full bg-neon" style={{ width: `${pct(d.usage.today.calls, d.usage.llm.dailyCap)}%` }} /></div></div>
+            <div>Mês: {fmtN(tokM)} / {fmtN(d.usage.llm.monthlyTokenCap)} tokens
+              <div className="h-1.5 rounded bg-white/5 mt-1"><div className="h-full bg-plasma" style={{ width: `${pct(tokM, d.usage.llm.monthlyTokenCap)}%` }} /></div></div>
+            <div className="text-slate-500">Entrada {fmtN(d.usage.month.inTok)} · saída {fmtN(d.usage.month.outTok)} tokens. O valor em reais está no console da Anthropic.</div>
+          </div>
+        </Card>
+        <Card title="CONEXÕES">
+          <ul className="font-mono text-xs space-y-1.5">
+            {d.connections.filter((c) => c.provider !== 'anthropic' || true).map((c) => <li key={c.id} className="flex justify-between gap-2"><span>{c.provider} · {c.label}</span><span className={c.status === 'active' ? 'text-acid' : 'text-alert'}>{c.status === 'active' ? 'ativa' : c.status === 'revoked' ? 'revogada' : 'inválida'}</span></li>)}
+            {d.accounts.map((a) => <li key={a.label} className="flex justify-between gap-2"><span>supabase · {a.label}</span><span className={a.status === 'active' ? 'text-acid' : 'text-alert'}>{a.used}/{a.limit} projetos</span></li>)}
+            {!d.connections.length && !d.accounts.length && <li className="text-slate-500">Nada conectado. Use a aba Conexões.</li>}
+          </ul>
+        </Card>
+        <Card title="PROJETOS VINCULADOS">
+          <ul className="font-mono text-xs space-y-1.5">{d.bindings.map((b) => <li key={b.projectId} className="flex justify-between gap-2"><span>{b.projectId}</span><span className="text-slate-500">{b.projectRef.slice(0, 8)}…</span></li>)}{!d.bindings.length && <li className="text-slate-500">Nenhum projeto vinculado ainda.</li>}</ul>
+        </Card>
+      </div>
+      <Card title="HISTÓRICO RECENTE">
+        <ul className="font-mono text-xs space-y-2">{d.recent.map((t) => <li key={t.id} className="flex flex-wrap justify-between gap-2"><span>{t.title} <span className="text-slate-500">· {t.origin ?? 'api'}</span></span><span className="text-slate-400">{t.state} · {new Date(t.at).toLocaleString('pt-BR')}</span></li>)}{!d.recent.length && <li className="text-slate-500">Nenhuma tarefa ainda. Peça algo no Chat.</li>}</ul>
+      </Card>
+      <Card title="ROADMAP DE IMPLEMENTAÇÃO">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-xs">{phases.map(([n, name, s]) => <div key={n} className="flex justify-between gap-2 border border-white/5 rounded-lg px-3 py-2"><span>{n} · {name}</span><span className={s === 'done' ? 'text-acid' : s === 'partial' ? 'text-warn' : 'text-slate-500'}>{s === 'done' ? 'ok' : s === 'partial' ? 'parcial' : '—'}</span></div>)}</div>
+      </Card>
+    </div>
+  );
+}
+
+export function Approvals() {
+  const { d, err, load } = useOverview(5000); const [busy, setBusy] = useState(''); const [msg, setMsg] = useState('');
+  const act = async (taskId: string, stepId: string, what: 'approve' | 'reject') => { setBusy(taskId + stepId); setMsg(''); try { await api(`/api/tasks/${taskId}/steps/${stepId}/${what}`, 'POST'); await load(); } catch (e) { setMsg((e as Error).message); } setBusy(''); };
+  if (!d) return <Loading err={err} />;
+  return (
+    <div className="space-y-4 max-w-3xl">
+      {msg && <p role="alert" className="font-mono text-xs text-alert">✕ {msg}</p>}
+      {!d.approvals.length && <Card><p className="font-mono text-sm text-slate-400">Nada aguardando aprovação.</p></Card>}
+      {d.approvals.map((a) => (
+        <Card key={a.taskId + a.stepId} className="border border-warn/30">
+          <div className="font-mono text-xs space-y-2">
+            <div className="text-slate-500">{a.taskTitle}</div>
+            <div><span className="text-neon">{a.tool}</span> <span className="text-slate-500">{a.risk}</span></div>
+            <pre className="whitespace-pre-wrap break-all text-slate-300 bg-black/30 rounded p-2">{JSON.stringify(a.params, null, 2).slice(0, 900)}</pre>
+            {a.reason && <div className="text-warn">{a.reason}</div>}
+            <div className="flex gap-2 pt-1">
+              <button disabled={busy === a.taskId + a.stepId} onClick={() => act(a.taskId, a.stepId, 'approve')} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid">✓ Aprovar (uso único)</button>
+              <button disabled={busy === a.taskId + a.stepId} onClick={() => act(a.taskId, a.stepId, 'reject')} className="px-4 py-2 rounded-lg border border-alert/40 text-alert">✕ Rejeitar</button>
+            </div>
+          </div>
+        </Card>))}
+    </div>
+  );
+}
+
+const STATES: [St, string, string][] = [['ACTIVE', 'Ativar', 'border-acid/50 text-acid'], ['PAUSED', 'Pausar', 'border-warn/50 text-warn'], ['DISABLED', 'Desativar', 'border-alert/50 text-alert'], ['EMERGENCY_LOCKDOWN', 'Lockdown', 'border-alert text-white bg-alert/20']];
+const EXPLAIN: Record<St, string> = {
+  ACTIVE: 'Operação autorizada.', PAUSED: 'Nenhuma tarefa ou operação autônoma nova; você ainda administra à mão.',
+  DISABLED: 'Tudo bloqueado, inclusive o uso de credenciais do cofre; execuções suspensas.', EMERGENCY_LOCKDOWN: 'Bloqueio imediato e total: credenciais isoladas, execuções suspensas, LEA recusa tudo.',
+};
+export function Sovereign({ onChanged }: { onChanged: (s: string) => void }) {
+  const { d, err, load } = useOverview(8000); const [pending, setPending] = useState<St | null>(null); const [msg, setMsg] = useState<ReactNode>('');
+  if (!d) return <Loading err={err} />;
+  const go = async (s: St) => {
+    setMsg('');
+    try { const r = await api<{ state: string; integrity?: { checks: { name: string; ok: boolean; detail: string }[] } }>('/api/system/state', 'POST', { state: s }); onChanged(r.state); setPending(null); await load();
+      if (r.integrity) setMsg(<span className="text-acid">✓ Integridade verificada: {r.integrity.checks.map((c) => `${c.name} (${c.detail})`).join('; ')}</span>);
+    } catch (e) { setMsg(<span className="text-alert">✕ {(e as Error).message}</span>); setPending(null); }
+  };
+  return (
+    <div className="grid lg:grid-cols-3 gap-5">
+      <Card title="KILL SWITCH · INDEPENDENTE DO ORQUESTRADOR E DA IA" className="lg:col-span-2">
+        <div className="flex items-center gap-6 mb-6">
+          <div aria-hidden className={`w-24 h-24 rounded-full border-4 grid place-items-center font-display text-2xl ${STATE_COLOR[d.state]} border-current pulse`}>■</div>
+          <div><div className="font-mono text-xs text-slate-500">ESTADO ATUAL</div><div className={`font-display text-2xl ${STATE_COLOR[d.state]}`}>{STATE_LABEL[d.state]}</div><p className="text-xs text-slate-400 mt-2 max-w-sm">{EXPLAIN[d.state]}</p></div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {STATES.map(([s, l, c]) => <button key={s} disabled={s === d.state} onClick={() => setPending(s)} className={`py-3 rounded-lg border font-display text-xs tracking-widest disabled:opacity-30 hover:brightness-125 ${c}`}>{l}</button>)}
+        </div>
+        {pending && (
+          <div role="alertdialog" aria-label="Confirmar mudança de estado" className="mt-4 rounded-xl border border-warn/50 bg-warn/5 p-4 font-mono text-xs space-y-3">
+            <div>Mudar para <b>{STATE_LABEL[pending]}</b>? {EXPLAIN[pending]} {pending === 'ACTIVE' && 'A reativação verifica a integridade (Constituição e cadeia de auditoria) e é negada se algo não conferir.'}</div>
+            <div className="flex gap-2"><button onClick={() => go(pending)} className="px-4 py-2 rounded-lg border border-warn text-warn">Confirmar</button><button onClick={() => setPending(null)} className="px-4 py-2 rounded-lg border border-white/10 text-slate-400">Cancelar</button></div>
+          </div>)}
+        {msg && <p role="status" className="mt-3 font-mono text-xs">{msg}</p>}
+      </Card>
+      <Card title="GARANTIAS">
+        <ul className="font-mono text-xs text-slate-400 space-y-2 list-disc pl-4">
+          <li>Só o proprietário com MFA altera o estado; agentes, o orquestrador e a IA não têm ferramenta para isso.</li>
+          <li>Fora de Ativo, o bot não aceita tarefas e não usa credenciais.</li>
+          <li>Se o estado não puder ser lido, o bot assume bloqueado.</li>
+          <li>Tudo é auditado, inclusive reativações negadas.</li>
+        </ul>
+      </Card>
+    </div>
+  );
+}
+
+interface Policy { mode: string; rules: unknown[]; disabledTools: string[]; llm: { enabled: boolean; model: string; dailyCap: number; monthlyTokenCap: number }; models: string[] }
+export function Settings() {
+  const [p, setP] = useState<Policy | null>(null); const [tools, setTools] = useState<{ id: string; label: string; kind: string }[]>([]); const [rules, setRules] = useState('[]'); const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null); const [err, setErr] = useState('');
+  const load = useCallback(async () => { try { const [a, b] = await Promise.all([api<Policy>('/api/policy'), api<{ id: string; label: string; kind: string }[]>('/api/tools')]); setP(a); setTools(b); setRules(JSON.stringify(a.rules, null, 2)); } catch (e) { setErr((e as Error).message); } }, []);
+  useEffect(() => { void load(); }, [load]);
+  const save = async (body: unknown, ok: string) => { setMsg(null); try { await api('/api/policy', 'POST', body); setMsg({ ok: true, t: ok }); await load(); } catch (e) { setMsg({ ok: false, t: (e as Error).message }); } };
+  const mode = async (m: string) => { try { await api('/api/system/state', 'POST', { mode: m }); setMsg({ ok: true, t: 'Modo atualizado.' }); await load(); } catch (e) { setMsg({ ok: false, t: (e as Error).message }); } };
+  if (!p) return <Loading err={err} />;
+  const off = new Set(p.disabledTools);
+  return (
+    <div className="grid lg:grid-cols-2 gap-5 max-w-6xl">
+      <Card title="AUTONOMIA">
+        <div className="flex gap-2 font-mono text-xs flex-wrap">{['conservative', 'advanced', 'policy'].map((m) => <button key={m} onClick={() => mode(m)} className={`px-3 py-2 rounded border ${p.mode === m ? 'border-plasma text-plasma bg-plasma/10' : 'border-white/10 text-slate-500'}`}>{{ conservative: 'Conservador', advanced: 'Avançado', policy: 'Por políticas' }[m]}</button>)}</div>
+        <p className="font-mono text-[11px] text-slate-500 mt-3">Conservador: toda alteração pede sua aprovação. Avançado/Por políticas: só o que as regras abaixo permitirem dispensa aprovação; R3/R4 sempre pedem. Só você altera isto; o bot apenas recomenda.</p>
+      </Card>
+      <Card title="CLAUDE API · LIMITES">
+        <div className="font-mono text-xs space-y-3">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={p.llm.enabled} onChange={(e) => save({ llm: { enabled: e.target.checked } }, e.target.checked ? 'Claude ativada.' : 'Claude desativada. O restante do bot segue funcionando.')} /> Claude ativada</label>
+          <label className="flex flex-col gap-1">Modelo<select value={p.llm.model} onChange={(e) => save({ llm: { model: e.target.value } }, 'Modelo atualizado.')}>{p.models.map((m) => <option key={m}>{m}</option>)}</select></label>
+          <label className="flex flex-col gap-1">Mensagens por dia<input type="number" defaultValue={p.llm.dailyCap} onBlur={(e) => Number(e.target.value) !== p.llm.dailyCap && save({ llm: { dailyCap: Number(e.target.value) } }, 'Limite diário salvo.')} /></label>
+          <label className="flex flex-col gap-1">Tokens por mês<input type="number" defaultValue={p.llm.monthlyTokenCap} onBlur={(e) => Number(e.target.value) !== p.llm.monthlyTokenCap && save({ llm: { monthlyTokenCap: Number(e.target.value) } }, 'Limite mensal salvo.')} /></label>
+        </div>
+      </Card>
+      <Card title="FERRAMENTAS PERMITIDAS">
+        <ul className="font-mono text-xs space-y-1.5">{tools.map((t) => <li key={t.id}><label className="flex items-center gap-2"><input type="checkbox" checked={!off.has(t.id)} onChange={(e) => save({ disabledTools: e.target.checked ? p.disabledTools.filter((x) => x !== t.id) : [...p.disabledTools, t.id] }, 'Ferramentas atualizadas.')} /> <span className="text-neon">{t.id}</span> <span className="text-slate-500">{t.kind}</span></label></li>)}</ul>
+      </Card>
+      <Card title="REGRAS DE POLÍTICA (JSON)">
+        <textarea aria-label="Regras de política em JSON" rows={9} value={rules} onChange={(e) => setRules(e.target.value)} className="w-full font-mono text-xs bg-black/40 border border-white/10 rounded p-2" />
+        <p className="font-mono text-[11px] text-slate-500 my-2">Ex.: {`{"id":"dev","effect":"allow","kinds":["branch.create"],"environments":["development"]}`}. Regras "allow" nunca cobrem operações soberanas.</p>
+        <button onClick={() => { try { void save({ rules: JSON.parse(rules) }, 'Regras salvas.'); } catch { setMsg({ ok: false, t: 'JSON inválido.' }); } }} className="px-4 py-2 rounded border border-neon/40 text-neon font-mono text-xs">Salvar regras</button>
+      </Card>
+      {msg && <p role="status" className={`lg:col-span-2 font-mono text-xs ${msg.ok ? 'text-acid' : 'text-alert'}`}>{msg.ok ? '✓' : '✕'} {msg.t}</p>}
+    </div>
+  );
+}
+export type { ProviderConnection };

@@ -19,7 +19,8 @@ export async function sha256(text: string): Promise<string> {
 
 /* ───────── Classificação de risco R1–R4 ───────── */
 
-const SOVEREIGN: OperationKind[] = ['policy.change', 'constitution.change', 'killswitch.change', 'permission.self_grant'];
+export const SOVEREIGN_KINDS: OperationKind[] = ['policy.change', 'constitution.change', 'killswitch.change', 'permission.self_grant'];
+const SOVEREIGN = SOVEREIGN_KINDS;
 const R1: OperationKind[] = ['read', 'analyze', 'logs.read'];
 const R2: OperationKind[] = ['file.write', 'code.change', 'deps.install', 'branch.create', 'test.run', 'migration.create', 'command.exec'];
 const R3: OperationKind[] = ['dns.change', 'secret.write', 'config.prod', 'migration.apply', 'permission.change', 'deploy'];
@@ -199,4 +200,36 @@ export function safeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
+}
+
+
+/* ───────── Política configurável pelo proprietário (validação) ───────── */
+export const ALL_KINDS: OperationKind[] = ['read', 'analyze', 'logs.read', 'file.write', 'code.change', 'deps.install', 'branch.create', 'test.run', 'migration.create', 'dns.change', 'secret.write', 'config.prod', 'migration.apply', 'permission.change', 'deploy', 'database.delete', 'repo.delete', 'backup.delete', 'service.shutdown', 'ownership.change', 'billing.purchase', 'billing.limit', 'command.exec', ...SOVEREIGN_KINDS];
+export const LLM_MODELS = ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'];
+export interface LlmConfig { enabled: boolean; model: string; dailyCap: number; monthlyTokenCap: number }
+export const DEFAULT_LLM: LlmConfig = { enabled: true, model: 'claude-sonnet-5-5', dailyCap: 200, monthlyTokenCap: 2_000_000 };
+/** Valida regras vindas do painel. Regras "allow" nunca cobrem operações soberanas. */
+export function validateRules(rules: unknown): { ok: true; rules: PolicyRule[] } | { ok: false; error: string } {
+  if (!Array.isArray(rules) || rules.length > 50) return { ok: false, error: 'Até 50 regras.' };
+  const out: PolicyRule[] = []; const ids = new Set<string>();
+  for (const r of rules as PolicyRule[]) {
+    if (!r || !/^[\w-]{1,40}$/.test(String(r.id))) return { ok: false, error: 'Id de regra inválido.' };
+    if (ids.has(r.id)) return { ok: false, error: `Regra repetida: ${r.id}` }; ids.add(r.id);
+    if (r.effect !== 'allow' && r.effect !== 'deny') return { ok: false, error: `${r.id}: effect inválido.` };
+    if (!Array.isArray(r.kinds) || !r.kinds.length || !r.kinds.every((k) => ALL_KINDS.includes(k))) return { ok: false, error: `${r.id}: kinds inválidos.` };
+    if (r.effect === 'allow' && r.kinds.some((k) => SOVEREIGN_KINDS.includes(k))) return { ok: false, error: `${r.id}: operações soberanas não podem ser permitidas por regra.` };
+    if (r.environments && !r.environments.every((e) => ['development', 'staging', 'production', 'local'].includes(e))) return { ok: false, error: `${r.id}: ambiente inválido.` };
+    if (r.providers && !r.providers.every((e) => ['github', 'supabase', 'cloudflare', 'local', 'system'].includes(e))) return { ok: false, error: `${r.id}: provedor inválido.` };
+    if (r.maxCostUsd !== undefined && !(Number.isFinite(r.maxCostUsd) && r.maxCostUsd >= 0)) return { ok: false, error: `${r.id}: custo inválido.` };
+    out.push({ id: r.id, effect: r.effect, kinds: r.kinds, ...(r.providers ? { providers: r.providers } : {}), ...(r.environments ? { environments: r.environments } : {}), ...(r.projectId ? { projectId: String(r.projectId).slice(0, 80) } : {}), ...(r.maxCostUsd !== undefined ? { maxCostUsd: r.maxCostUsd } : {}), ...(r.expiresAt ? { expiresAt: Number(r.expiresAt) } : {}) });
+  }
+  return { ok: true, rules: out };
+}
+export function validateLlm(c: Partial<LlmConfig>, cur: LlmConfig): { ok: true; llm: LlmConfig } | { ok: false; error: string } {
+  const n = { ...cur, ...c };
+  if (typeof n.enabled !== 'boolean') return { ok: false, error: 'enabled inválido.' };
+  if (!LLM_MODELS.includes(n.model)) return { ok: false, error: `Modelo não permitido. Opções: ${LLM_MODELS.join(', ')}` };
+  if (!Number.isInteger(n.dailyCap) || n.dailyCap < 0 || n.dailyCap > 5000) return { ok: false, error: 'Limite diário inválido (0 a 5000).' };
+  if (!Number.isInteger(n.monthlyTokenCap) || n.monthlyTokenCap < 0 || n.monthlyTokenCap > 100_000_000) return { ok: false, error: 'Limite mensal de tokens inválido.' };
+  return { ok: true, llm: n };
 }

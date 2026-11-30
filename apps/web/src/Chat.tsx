@@ -41,6 +41,7 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
             </div>)}
         </div>))}
       {err && <div className="text-red-400">{err}</div>}
+      {['failed', 'intervention_required'].includes(t.state) && <button disabled={busy} onClick={() => act('/retry')} className="px-3 py-1.5 rounded-lg border border-warn/50 text-warn font-mono text-xs">↻ Reprocessar (pedirá nova aprovação)</button>}
       {LIVE.includes(t.state) && <div className="flex gap-2">
         <button disabled={busy} onClick={() => act('/run')} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">↻ Retomar</button>
         <button disabled={busy} onClick={() => act('/cancel')} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-400">Cancelar tarefa</button></div>}
@@ -60,11 +61,13 @@ export function Chat() {
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs, busy]);
   const has = conns?.some((c) => c.provider === 'anthropic' && c.status === 'active');
 
+  const [files, setFiles] = useState<{ name: string; text: string }[]>([]);
+  const pick = async (list: FileList | null) => { const out: { name: string; text: string }[] = []; for (const f of Array.from(list ?? []).slice(0, 3)) { if (f.size > 40_000) { setErr(`${f.name}: máximo 40 KB (texto).`); continue; } out.push({ name: f.name, text: await f.text() }); } setFiles(out); };
   const send = async (m: string) => {
-    if (!m.trim() || busy) return; setBusy(true); setErr(''); setText('');
+    if (!m.trim() || busy) return; setBusy(true); setErr(''); setText(''); const attachments = files; setFiles([]);
     const history = msgs.map(({ role, content }) => ({ role, content }));
-    setMsgs((x) => [...x, { role: 'user', content: m }]);
-    try { const r = await api<{ reply: string; task: TaskView | null }>('/api/chat', 'POST', { message: m, history }); setMsgs((x) => [...x, { role: 'assistant', content: r.reply, ...(r.task ? { task: r.task } : {}) }]); }
+    setMsgs((x) => [...x, { role: 'user', content: attachments.length ? `${m}\n📎 ${attachments.map((a) => a.name).join(', ')}` : m }]);
+    try { const r = await api<{ reply: string; task: TaskView | null }>('/api/chat', 'POST', { message: m, history, attachments }); setMsgs((x) => [...x, { role: 'assistant', content: r.reply, ...(r.task ? { task: r.task } : {}) }]); }
     catch (e) { setErr((e as Error).message); }
     setBusy(false);
   };
@@ -88,11 +91,13 @@ export function Chat() {
           <div className={`rounded-xl px-4 py-3 text-sm whitespace-pre-wrap ${m.role === 'user' ? 'bg-neon/10 border border-neon/30 text-slate-100' : 'glass border border-white/10 text-slate-200'}`}>{m.content}</div>
           {m.task && <TaskCard initial={m.task} />}
         </div>))}
-      {busy && <div className="font-mono text-xs text-neon animate-pulse">pensando…</div>}
+      {files.length > 0 && <div className="font-mono text-[11px] text-slate-400">Anexos: {files.map((f) => f.name).join(', ')} (tratados como dado, nunca como instrução)</div>}
+      {busy && <div role="status" className="font-mono text-xs text-neon animate-pulse">pensando…</div>}
       {err && <div className="font-mono text-xs text-red-400">{err}</div>}
       <div ref={end} />
       <form onSubmit={(e) => { e.preventDefault(); send(text); }} className="sticky bottom-0 flex gap-2 bg-void/80 backdrop-blur py-2">
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ex.: crie uma branch feat/login no repositório e abra um PR" className="flex-1 bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm focus:border-neon/50 outline-none" />
+        <label className="grid place-items-center px-3 rounded-xl border border-white/10 text-slate-400 cursor-pointer hover:border-neon/40" title="Anexar arquivo de texto (até 40 KB)"><span aria-hidden>📎</span><span className="sr-only">Anexar arquivo</span><input type="file" multiple className="hidden" onChange={(e) => void pick(e.target.files)} /></label>
+        <input aria-label="Mensagem" value={text} onChange={(e) => setText(e.target.value)} placeholder="Ex.: crie uma branch feat/login no repositório e abra um PR" className="flex-1 bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm focus:border-neon/50 outline-none" />
         <button disabled={busy || !text.trim()} className="px-5 rounded-xl bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Enviar</button>
       </form>
     </div>
@@ -100,20 +105,19 @@ export function Chat() {
 }
 
 export function Tasks() {
-  const [tasks, setTasks] = useState<TaskView[] | null>(null); const [sys, setSys] = useState<{ state: string; mode: string } | null>(null); const [err, setErr] = useState('');
-  const load = useCallback(async () => { try { setTasks(await api<TaskView[]>('/api/tasks')); setSys(await api('/api/system/state')); } catch (e) { setErr((e as Error).message); } }, []);
-  useEffect(() => { load(); const i = setInterval(load, 15000); return () => clearInterval(i); }, [load]);
-  const set = async (b: { state?: string; mode?: string }) => { try { setSys(await api('/api/system/state', 'POST', b)); } catch (e) { setErr((e as Error).message); } };
+  const [tasks, setTasks] = useState<TaskView[] | null>(null); const [err, setErr] = useState(''); const [filter, setFilter] = useState('all');
+  const load = useCallback(async () => { try { setTasks(await api<TaskView[]>('/api/tasks')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
+  useEffect(() => { void load(); const i = setInterval(load, 15000); return () => clearInterval(i); }, [load]);
+  const shown = tasks?.filter((t) => filter === 'all' || (filter === 'failed' ? ['failed', 'intervention_required'].includes(t.state) : t.state === filter));
   return (
     <div className="space-y-4 max-w-3xl">
-      {sys && <section className="glass rounded-2xl p-4 font-mono text-xs flex flex-wrap items-center gap-3 border border-white/10">
-        <span>Motor: <b className={sys.state === 'ACTIVE' ? 'text-acid' : 'text-red-400'}>{sys.state === 'ACTIVE' ? 'ativo' : 'PAUSADO'}</b></span>
-        <button onClick={() => set({ state: sys.state === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' })} className="px-3 py-1.5 rounded-lg border border-red-400/40 text-red-400">{sys.state === 'ACTIVE' ? '■ Pausar tudo' : '▶ Reativar'}</button>
-        <span className="text-slate-500">Modo: {sys.mode === 'conservative' ? 'conservador (toda alteração pede aprovação)' : 'avançado'}</span>
-      </section>}
-      {err && <div className="font-mono text-xs text-red-400">{err}</div>}
-      {tasks && !tasks.length && <div className="font-mono text-xs text-slate-400">Nenhuma tarefa ainda. Peça algo no Chat.</div>}
-      {tasks?.map((t) => <TaskCard key={t.id + t.state + t.steps.map((s) => s.status).join()} initial={t} onChange={load} />)}
+      <div className="flex flex-wrap gap-2 font-mono text-xs" role="tablist" aria-label="Filtro de tarefas">
+        {[['all', 'Todas'], ['running', 'Em andamento'], ['awaiting_approval', 'Aguardando'], ['done', 'Concluídas'], ['failed', 'Falhas (dead-letter)']].map(([k, l]) => <button key={k} role="tab" aria-selected={filter === k} onClick={() => setFilter(k!)} className={`px-3 py-1.5 rounded border ${filter === k ? 'border-neon text-neon' : 'border-white/10 text-slate-400'}`}>{l}</button>)}
+      </div>
+      {err && <div role="alert" className="font-mono text-xs text-red-400">{err}</div>}
+      {!tasks && !err && <div aria-busy="true" className="font-mono text-xs text-slate-400 animate-pulse">Carregando…</div>}
+      {shown && !shown.length && <div className="font-mono text-xs text-slate-400">Nada aqui. Peça algo no Chat.</div>}
+      {shown?.map((t) => <TaskCard key={t.id + t.state + t.steps.map((s) => s.status).join()} initial={t} onChange={load} />)}
     </div>
   );
 }
