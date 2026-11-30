@@ -1,5 +1,5 @@
 // Sobe API (Worker local) + painel e prepara arquivos locais automaticamente.
-import { existsSync, writeFileSync, copyFileSync } from 'node:fs';
+import { existsSync, writeFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 if (!existsSync('apps/api/.dev.vars')) {
@@ -7,6 +7,8 @@ if (!existsSync('apps/api/.dev.vars')) {
   console.log('[setup] VAULT_KEY gerada em apps/api/.dev.vars (local, não versionado).');
 }
 if (!existsSync('apps/web/.env.local')) { copyFileSync('apps/web/.env.example', 'apps/web/.env.local'); console.log('[setup] apps/web/.env.local criado.'); }
+// O Worker exige a pasta de estáticos; em dev o painel vem do Vite, então basta existir.
+mkdirSync('apps/web/dist', { recursive: true });
 const run = (name, args, cwd) => {
   const p = spawn('npx', args, { cwd, shell: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = (d) => String(d).split('\n').filter(Boolean).forEach((l) => console.log(`[${name}] ${l}`));
