@@ -1,6 +1,6 @@
-import { RUNNER_SOURCE } from './runner-yml';
+import { BROWSER_SOURCE, RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
-import { GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, workersUrl } from '@uob/connectors';
+import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, workersUrl } from '@uob/connectors';
 
 /** Portas para credenciais: o motor nunca vê tokens; cada ferramenta pede só o que precisa, decifrado em memória. */
 export interface Ports {
@@ -8,6 +8,7 @@ export interface Ports {
   github(): Promise<string>;
   supabase(projectRef: string): Promise<SupabaseManagement>;
   cloudflare(): Promise<{ token: string; account: string }>;
+  evidence(key: string, b64: string): Promise<void>;
 }
 const REPO = /^[\w.-]+\/[\w.-]+$/, BRANCH = /^[\w][\w./-]{0,100}$/, REF = /^[a-z0-9]{20}$/;
 const badRepo = (p: Record<string, unknown>) => (REPO.test(String(p.repo ?? '')) && !String(p.repo).split('/').some((x) => x === '.' || x === '..') ? null : 'repo inválido (dono/nome)');
@@ -25,6 +26,8 @@ const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.rep
 
 const jobOf = (p: Record<string, unknown>, key: string) => ({ id: key, repo: String(p.repo), recipe: p.recipe as Recipe, script: p.script ? String(p.script) : undefined, ref: String(p.ref) });
 export const RUNNER_YML = RUNNER_SOURCE;
+export const BROWSER_YML = BROWSER_SOURCE;
+const WORKFLOWS: [string, string][] = [[RUNNER_FILE, RUNNER_YML], [BROWSER_FILE, BROWSER_YML]];
 
 export function buildTools(ports: Ports): Registry {
   const gh = async (path: string, init: RequestInit = {}) => {
@@ -120,16 +123,44 @@ export function buildTools(ports: Ports): Registry {
       },
       verify: async (_p, r) => (r as { conclusion?: string }).conclusion === 'success' }),
 
-    T({ id: 'github.runner.install', label: 'Instalar o runner no repositório (em branch)', kind: 'config.prod', provider: 'github', environment: 'production', params: 'repo, branch',
-      validate: (p) => first(badRepo(p), badBranch(p.branch), ['main', 'master'].includes(String(p.branch)) ? 'use uma branch e abra PR' : null), resource: (p) => `${p.repo}#${p.branch}:.github/workflows/${RUNNER_FILE}`,
+    T({ id: 'github.runner.install', label: 'Instalar runner e navegador no repositório (em branch)', kind: 'config.prod', provider: 'github', environment: 'production', params: 'repo, branch',
+      validate: (p) => first(badRepo(p), badBranch(p.branch), ['main', 'master'].includes(String(p.branch)) ? 'use uma branch e abra PR' : null), resource: (p) => `${p.repo}#${p.branch}: .github/workflows/{${WORKFLOWS.map((w) => w[0]).join(',')}}`,
       run: async (p) => {
-        const path = `/repos/${p.repo}/contents/.github/workflows/${RUNNER_FILE}`;
-        const cur = await gh(`${path}?ref=${encodeURIComponent(String(p.branch))}`); const sha = cur.ok ? ((await cur.json()) as { sha: string }).sha : undefined;
-        await ok(await gh(path, { method: 'PUT', body: JSON.stringify({ message: 'chore: runner isolado do OPS Bot', content: b64(RUNNER_YML), branch: p.branch, ...(sha ? { sha } : {}) }) }), 'gravar o runner');
-        return { installed: RUNNER_FILE };
+        for (const [name, yml] of WORKFLOWS) {
+          const path = `/repos/${p.repo}/contents/.github/workflows/${name}`;
+          const cur = await gh(`${path}?ref=${encodeURIComponent(String(p.branch))}`); const sha = cur.ok ? ((await cur.json()) as { sha: string }).sha : undefined;
+          await ok(await gh(path, { method: 'PUT', body: JSON.stringify({ message: `chore: ${name} do OPS Bot`, content: b64(yml), branch: p.branch, ...(sha ? { sha } : {}) }) }), `gravar ${name}`);
+        }
+        return { installed: WORKFLOWS.map((w) => w[0]) };
       },
-      check: async (p) => { const r = await fileText(String(p.repo), `.github/workflows/${RUNNER_FILE}`, String(p.branch)); return r?.text === RUNNER_YML ? { state: 'done', result: { installed: RUNNER_FILE } } : { state: 'absent' }; },
-      verify: async (p) => (await fileText(String(p.repo), `.github/workflows/${RUNNER_FILE}`, String(p.branch)))?.text === RUNNER_YML }),
+      check: async (p) => { for (const [name, yml] of WORKFLOWS) if ((await fileText(String(p.repo), `.github/workflows/${name}`, String(p.branch)))?.text !== yml) return { state: 'absent' }; return { state: 'done', result: { installed: WORKFLOWS.map((w) => w[0]) } }; },
+      verify: async (p) => { for (const [name, yml] of WORKFLOWS) if ((await fileText(String(p.repo), `.github/workflows/${name}`, String(p.branch)))?.text !== yml) return false; return true; } }),
+
+    ...(['read', 'act'] as const).map((mode) => T({
+      id: `browser.${mode}`, label: mode === 'read' ? 'Navegador: ler páginas (sem cliques)' : 'Navegador: agir em páginas (cliques e formulários)',
+      kind: mode === 'read' ? 'analyze' : 'command.exec', provider: 'github', environment: 'development', maxWaitMs: 12 * 60_000, timeoutMs: 40_000,
+      params: `repo (onde está o browser.yml), domains[] (domínios autorizados), actions[] — ${mode === 'read' ? 'goto{url}, wait_text{text}, expect_text{text}, extract{selector,as}, screenshot{name}' : 'goto, click{text|selector,confirm?}, fill{selector,value}, press{key}, wait_text, expect_text, extract, screenshot'}`,
+      validate: (p) => first(badRepo(p), validateBrowserPlan(p as { domains?: unknown; actions?: unknown }, mode === 'read')),
+      resource: (p) => `${p.repo}: ${describePlan(p as unknown as BrowserPlan)}`,
+      run: async (p, s) => {
+        const br = new GitHubBrowser(await ports.github(), String(p.repo), ports.fetcher);
+        await br.start(s.key, { domains: p.domains as string[], actions: p.actions as BrowserPlan['actions'] });
+        for (let i = 0; i < 4; i++) { if ((await br.status(s.key)).state !== 'absent') break; await new Promise((r) => setTimeout(r, 1500)); }
+        return { started: true };
+      },
+      check: async (p, s) => {
+        const br = new GitHubBrowser(await ports.github(), String(p.repo), ports.fetcher);
+        const st = await br.status(s.key);
+        if (st.state === 'absent') return Date.now() - s.startedAt < 90_000 ? { state: 'pending' } : { state: 'absent' };
+        if (st.state === 'running') return { state: 'pending' };
+        const { result, tail } = await br.result(s.key);
+        if (!result) throw new Error(`O navegador terminou sem resultado (${st.conclusion}, ${st.url}). Fim do log:\n${tail.slice(-600)}`);
+        if (result.status !== 'ok') throw new Error(`${result.status === 'ui_changed' ? 'Interface mudou — reavalie o plano. ' : result.status === 'intervention' ? 'Precisa de você. ' : 'Bloqueado. '}${result.message ?? ''} (${st.url})`);
+        const keys: string[] = [];
+        for (const [i, sh] of result.shots.entries()) { const k = `${s.key}:${i}`.replace(/[^\w:-]/g, ''); await ports.evidence(k, sh.b64); keys.push(k); }
+        return { state: 'done', result: { ok: true, title: result.title, url: result.url, extracts: result.extracts, steps: result.steps.length, shots: keys } };
+      },
+      verify: async (_p, r) => (r as { ok?: boolean }).ok === true })),
 
     T({ id: 'supabase.migrations.status', label: 'Ver migrations', kind: 'read', provider: 'supabase', environment: 'production', params: 'projectRef',
       validate: (p) => (REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido'), resource: (p) => String(p.projectRef),

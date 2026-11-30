@@ -37,3 +37,9 @@ Pacote `@uob/engine` + `apps/api/src/tools.ts`.
 - Isolamento: VM nova por execução (destruída ao fim), sem segredos do repositório, `contents: read`, sem credenciais persistidas, timeout 15 min, uma tarefa por run (id no título), nenhum acesso ao ambiente do bot.
 - `github.runner.install` (R3): grava o runner em uma branch de outro repositório (depois, PR + merge pelo dono).
 - **Falta/limites**: allowlist de rede e limites de CPU/memória não são configuráveis em runners hospedados (fixos do GitHub); artefatos ainda não são devolvidos (só log); execução de migrations autorizadas por runner; runner Cloudflare Containers; **LEA (serviço no Windows) segue pendente**.
+
+## Fase 9 — Navegador autônomo (parcial)
+- `BrowserProvider` + implementação Playwright em VM efêmera do GitHub Actions (`.github/workflows/browser.yml`): contexto novo a cada tarefa (sem cookies), sem segredos, só HTTPS, requisições fora dos domínios autorizados são abortadas, timeout 10 min.
+- Ferramentas: `browser.read` (R1: goto/espera/extração/screenshot, sem cliques) e `browser.act` (R2, com aprovação: click/fill/press). Ações **declarativas** (nada de JS livre). Cliques que aceitam termos/enviam/pagam/apagam exigem `confirm:true`; campos de senha/token/código/cartão e valores com cara de segredo são recusados; CAPTCHA detectado → "precisa de você"; página fora do escopo → bloqueado; elemento não encontrado → "interface mudou, reavalie" (sem retry).
+- Evidências: até 3 capturas JPEG, guardadas no cofre e exibidas na tarefa (`/api/evidence/:id`, só dono).
+- **Limites**: sem login (o bot não recebe senhas nem contorna MFA), então painéis autenticados não são automatizados; o plano é do chat, sem loop visual (o modelo não "vê" a página); APIs oficiais continuam sendo a 1ª opção; Cloudflare Browser Rendering não usado.

@@ -14,3 +14,11 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
   return j as T;
 }
+
+/** Busca uma imagem protegida (evidência) com a sessão do login e devolve uma URL local. */
+export async function apiImage(path: string): Promise<string> {
+  const { data } = await sb.auth.getSession();
+  const r = await fetch(`${API}${path}`, { headers: { authorization: `Bearer ${data.session?.access_token ?? ''}` } });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return URL.createObjectURL(await r.blob());
+}

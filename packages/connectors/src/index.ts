@@ -4,6 +4,7 @@ export * from './verify';
 export * from './publish';
 export * from './llm';
 export * from './runner';
+export * from './browser';
 export { MIGRATIONS } from './migrations.generated';
 
 export const SUPABASE_API = 'https://api.supabase.com';

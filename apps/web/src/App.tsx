@@ -17,7 +17,7 @@ const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
   ['0', 'Auditoria e plano', 'done'], ['1', 'Fundação e infraestrutura', 'done'], ['2', 'Segurança, identidade, autorização', 'done'],
   ['3', 'GitHub Connector', 'partial'], ['4', 'Supabase Connector', 'done'], ['5', 'Cloudflare Connector', 'partial'],
   ['6', 'Execution Engine', 'partial'], ['7', 'Runners isolados (LEA: pendente)', 'partial'], ['8', 'Orquestrador (chat)', 'partial'],
-  ['9', 'Browser / Computer Use', 'todo'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
+  ['9', 'Navegador autônomo', 'partial'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
 ];
 const KINDS: OperationKind[] = ['read', 'branch.create', 'code.change', 'test.run', 'migration.create', 'deploy', 'migration.apply', 'dns.change', 'secret.write', 'database.delete', 'repo.delete', 'billing.purchase', 'policy.change', 'permission.self_grant'];
 const STATE_COLOR: Record<SystemState, string> = { ACTIVE: 'text-acid', PAUSED: 'text-warn', DISABLED: 'text-alert', EMERGENCY_LOCKDOWN: 'text-alert' };

@@ -1,0 +1,69 @@
+# Navegador isolado do OPS Bot: Playwright em VM efêmera, contexto novo (sem cookies), sem segredos, só domínios autorizados.
+name: browser
+run-name: browser ${{ inputs.job_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      job_id: { description: 'Identificador da tarefa', required: true }
+      plan: { description: 'Plano (JSON em base64)', required: true }
+permissions:
+  contents: read
+concurrency:
+  group: browser-${{ inputs.job_id }}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Instalar Playwright
+        run: |
+          mkdir /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1.49.1 >/dev/null
+          npx playwright install --with-deps chromium >/dev/null
+      - name: Executar plano
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          cat > /tmp/pw/run.mjs <<'JS'
+          import { chromium } from 'playwright';
+          const plan = JSON.parse(Buffer.from(process.env.PLAN, 'base64').toString());
+          const out = { status: 'ok', extracts: {}, steps: [], shots: [] };
+          const okHost = (h) => plan.domains.some((d) => h === d || h.endsWith('.' + d));
+          const SENS = /aceit|accept|agree|concord|termos|terms|confirm|delet|exclu|remov|pag(ar|ue)|pay|buy|compr|assin|subscri|submit|enviar|send|publi|upgrade|cancel/i;
+          const browser = await chromium.launch();
+          const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 }, acceptDownloads: false, serviceWorkers: 'block' });
+          await ctx.route('**/*', (r) => { const u = new URL(r.request().url()); (['data:', 'blob:'].includes(u.protocol) || (u.protocol === 'https:' && okHost(u.hostname))) ? r.continue() : r.abort(); });
+          const page = await ctx.newPage(); page.setDefaultTimeout(10000);
+          let n = 0;
+          const stop = (status, message) => { out.status = status; out.message = message; };
+          const guard = async () => {
+            const host = new URL(page.url() === 'about:blank' ? 'https://' + plan.domains[0] : page.url()).hostname;
+            if (!okHost(host)) return stop('blocked', 'A página saiu dos domínios autorizados: ' + host);
+            if (await page.locator('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"]').count()) return stop('intervention', 'CAPTCHA detectado: o bot não contorna. Resolva você mesmo.');
+          };
+          try {
+            for (const a of plan.actions) {
+              n++;
+              if (a.do === 'goto') { await page.goto(a.url, { waitUntil: 'domcontentloaded' }); }
+              else if (a.do === 'click') { if (SENS.test((a.text || '') + ' ' + (a.selector || '')) && a.confirm !== true) { stop('blocked', 'Clique sensível sem confirmação'); break; } await (a.selector ? page.locator(a.selector).first() : page.getByText(a.text).first()).click(); }
+              else if (a.do === 'fill') { const el = page.locator(a.selector).first(); const t = await el.getAttribute('type'); const ac = (await el.getAttribute('autocomplete')) || ''; if (t === 'password' || /one-time|password/.test(ac)) { stop('blocked', 'Campo de senha/código: o bot não preenche'); break; } await el.fill(a.value); }
+              else if (a.do === 'press') await page.keyboard.press(a.key);
+              else if (a.do === 'wait_text' || a.do === 'expect_text') await page.getByText(a.text).first().waitFor();
+              else if (a.do === 'extract') out.extracts[a.as] = ((await page.locator(a.selector).first().innerText()) || '').slice(0, 1500);
+              else if (a.do === 'screenshot') { const b = await page.screenshot({ type: 'jpeg', quality: 45 }); if (b.length < 150000 && out.shots.length < 3) { console.log('::UOB-SHOT::' + (a.name || 'tela' + n).replace(/[^\w-]/g, '') + '::' + b.toString('base64')); out.shots.push(1); } }
+              out.steps.push(n + ' ' + a.do + ' ok');
+              await guard(); if (out.status !== 'ok') break;
+            }
+          } catch (e) {
+            const m = String(e && e.message || e).split('\n')[0].slice(0, 200);
+            stop('ui_changed', 'A interface não respondeu como esperado na ação ' + n + ' (' + (plan.actions[n - 1] || {}).do + '): ' + m.replace(/[Tt]imeout/g, 'tempo'));
+          }
+          out.title = await page.title().catch(() => ''); out.url = page.url();
+          out.shots = [];
+          console.log('::UOB-RESULT::' + JSON.stringify(out));
+          await browser.close();
+          process.exit(out.status === 'ok' ? 0 : 4);
+          JS
+          cd /tmp/pw && node run.mjs

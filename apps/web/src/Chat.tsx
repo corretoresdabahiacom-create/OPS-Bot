@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProviderConnection } from '@uob/contracts';
-import { api } from './api';
+import { api, apiImage } from './api';
 
 interface Step { id: string; tool: string; params: Record<string, unknown>; status: string; risk?: string; reason?: string; error?: string; attempts: number; result?: unknown; evidence: { summary: string }[]; dependsOn: string[] }
 export interface TaskView { id: string; title: string; state: string; steps: Step[]; createdAt: number; deadLetter?: boolean }
 const LIVE = ['running', 'awaiting_approval', 'intervention_required'];
 const BADGE: Record<string, string> = { done: 'text-acid border-acid/40', running: 'text-neon border-neon/40', pending: 'text-slate-400 border-white/10', awaiting_approval: 'text-amber-300 border-amber-300/50', failed: 'text-red-400 border-red-400/40', blocked: 'text-slate-500 border-white/10', cancelled: 'text-slate-500 border-white/10', intervention_required: 'text-amber-300 border-amber-300/50' };
 const LABEL: Record<string, string> = { done: 'concluída', running: 'em andamento', pending: 'na fila', awaiting_approval: 'aguarda sua aprovação', failed: 'falhou', blocked: 'bloqueada', cancelled: 'cancelada', intervention_required: 'precisa de você' };
+function Shot({ id }: { id: string }) {
+  const [src, setSrc] = useState('');
+  useEffect(() => { apiImage(`/api/evidence/${id}`).then(setSrc).catch(() => setSrc('')); }, [id]);
+  return src ? <a href={src} target="_blank" rel="noreferrer noopener"><img src={src} alt="evidência" className="rounded-lg border border-white/10 max-h-48" /></a> : null;
+}
+const fmt = (v: unknown) => (typeof v === 'string' ? (v.length > 60 ? `${v.slice(0, 60)}…(${v.length} car.)` : v) : JSON.stringify(v).slice(0, 400));
 const Badge = ({ s }: { s: string }) => <span className={`px-2 py-0.5 rounded border text-[10px] ${BADGE[s] ?? ''}`}>{LABEL[s] ?? s}</span>;
 
 export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: () => void }) {
@@ -23,9 +29,10 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
       {t.steps.map((s) => (
         <div key={s.id} className={`rounded-lg border p-3 space-y-1.5 ${s.status === 'awaiting_approval' ? 'border-amber-300/50 bg-amber-300/5' : 'border-white/5'}`}>
           <div className="flex flex-wrap items-center gap-2 justify-between"><span><span className="text-slate-500">{s.id}</span> · {s.tool}{s.risk && <span className="ml-2 text-slate-500">{s.risk}</span>}</span><Badge s={s.status} /></div>
-          <div className="text-slate-400 break-all">{Object.entries(s.params).map(([k, v]) => `${k}=${typeof v === 'string' && v.length > 60 ? `${v.slice(0, 60)}…(${v.length} car.)` : String(v)}`).join('  ')}</div>
+          <div className="text-slate-400 break-all">{Object.entries(s.params).map(([k, v]) => `${k}=${fmt(v)}`).join('  ')}</div>
           {s.reason && s.status === 'awaiting_approval' && <div className="text-amber-300">{s.reason}</div>}
           {s.error && <div className="text-red-400">{s.error}</div>}
+          {s.status === 'done' && (s.result as { shots?: string[] } | undefined)?.shots?.map((k) => <Shot key={k} id={k} />)}
           {s.status === 'done' && s.evidence[0] && <div className="text-acid/80 break-all">✓ {s.evidence[0].summary.slice(0, 160)}</div>}
           {s.status === 'awaiting_approval' && (
             <div className="flex gap-2 pt-1">
@@ -42,7 +49,7 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
 }
 
 interface Msg { role: 'user' | 'assistant'; content: string; task?: TaskView }
-const SUGGEST = ['Quais projetos Supabase eu tenho e quantas vagas sobram?', 'Mostre o estado das migrations do meu projeto Supabase', 'Me dê o endereço do projeto na Cloudflare', 'Publique a versão atual do bot'];
+const SUGGEST = ['Quais projetos Supabase eu tenho e quantas vagas sobram?', 'Mostre o estado das migrations do meu projeto Supabase', 'Me dê o endereço do projeto na Cloudflare', 'Publique a versão atual do bot', 'Abra https://example.com e me diga o título da página'];
 
 export function Chat() {
   const [conns, setConns] = useState<ProviderConnection[] | null>(null);

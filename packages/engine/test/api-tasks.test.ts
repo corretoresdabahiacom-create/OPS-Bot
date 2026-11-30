@@ -15,9 +15,11 @@ function world() {
   const kv = memKV();
   const env: Env = { ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
   const audits: string[] = []; const refs = new Set<string>(['refs/heads/main']); const calls: string[] = [];
-  const llm: string[] = []; const prompts: string[] = [];
+  let lastJob = ''; const llm: string[] = []; const prompts: string[] = [];
   const f: typeof fetch = async (input, init) => {
     const url = String(input); const method = init?.method ?? 'GET';
+    if (url.includes('/workflows/browser.yml/dispatches')) { lastJob = JSON.parse(String(init!.body)).inputs.job_id; return new Response(null, { status: 204 }); }
+    if (url.includes('/workflows/browser.yml/runs')) return new Response(JSON.stringify({ workflow_runs: lastJob ? [{ id: 1, status: 'in_progress', conclusion: null, html_url: 'u', display_title: `browser ${lastJob}` }] : [] }));
     if (url.startsWith('https://api.anthropic.com/v1/models')) return new Response('{}');
     if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
     if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}');
@@ -185,5 +187,78 @@ describe('Fase 7 — runner isolado', () => {
     expect(await bad({ repo: 'd/r', ref: '../x', recipe: 'test' })).toBe(400);
     expect(await bad({ repo: 'd/r', ref: 'main', recipe: 'test' })).toBe(201);
     expect((await w.post('/api/tasks', { title: 't', steps: [{ id: 'a', tool: 'github.runner.install', params: { repo: 'd/r', branch: 'main' } }] })).status).toBe(400);
+  });
+});
+
+import { BROWSER_YML } from '../../../apps/api/src/tools';
+import { GitHubBrowser, parseBrowserLog, validateBrowserPlan } from '@uob/connectors';
+
+describe('Fase 9 — navegador', () => {
+  const D = ['example.com'];
+  const plan = (actions: unknown[], domains: unknown = D) => ({ domains, actions });
+  it('workflow embutido = arquivo; sem segredos; entrada só por env', () => {
+    const f = readFileSync('.github/workflows/browser.yml', 'utf8');
+    expect(BROWSER_YML).toBe(f); expect(f).not.toMatch(/secrets\./); expect(f).toMatch(/contents: read/);
+    expect(f.split('env:\n          PLAN')[0]).toBeTruthy(); expect(f.split('cat > /tmp/pw/run.mjs')[1]).not.toContain('${{');
+  });
+  it('escopo de domínio e primeira ação', () => {
+    expect(validateBrowserPlan(plan([{ do: 'goto', url: 'https://example.com/a' }]), true)).toBeNull();
+    expect(validateBrowserPlan(plan([{ do: 'goto', url: 'https://a.example.com' }]), true)).toBeNull();
+    expect(validateBrowserPlan(plan([{ do: 'goto', url: 'https://evil.com' }]), true)).toMatch(/fora dos domínios/);
+    expect(validateBrowserPlan(plan([{ do: 'goto', url: 'https://example.com.evil.com' }]), true)).toMatch(/fora dos domínios/);
+    expect(validateBrowserPlan(plan([{ do: 'goto', url: 'http://example.com' }]), true)).toMatch(/https/);
+    expect(validateBrowserPlan(plan([{ do: 'goto', url: 'https://169.254.169.254/' }], ['169.254.169.254']), true)).toMatch(/domínio/);
+    expect(validateBrowserPlan(plan([{ do: 'goto', url: 'https://localhost/' }], ['localhost']), true)).toMatch(/domínio/);
+    expect(validateBrowserPlan(plan([{ do: 'extract', selector: 'h1', as: 't' }]), true)).toMatch(/primeira ação/);
+    expect(validateBrowserPlan(plan([]), true)).toMatch(/1 a 25/);
+  });
+  it('leitura não clica; ação sensível exige confirm; senha/segredo nunca preenchidos', () => {
+    const go = { do: 'goto', url: 'https://example.com' };
+    expect(validateBrowserPlan(plan([go, { do: 'click', text: 'Entrar' }]), true)).toMatch(/browser\.act/);
+    expect(validateBrowserPlan(plan([go, { do: 'click', text: 'Entrar' }]), false)).toBeNull();
+    expect(validateBrowserPlan(plan([go, { do: 'click', text: 'Aceitar os termos' }]), false)).toMatch(/confirm/);
+    expect(validateBrowserPlan(plan([go, { do: 'click', text: 'Aceitar os termos', confirm: true }]), false)).toBeNull();
+    expect(validateBrowserPlan(plan([go, { do: 'fill', selector: 'input[name=password]', value: 'x' }]), false)).toMatch(/senha/);
+    expect(validateBrowserPlan(plan([go, { do: 'fill', selector: '#nome', value: 'ghp_' + 'a'.repeat(36) }]), false)).toMatch(/segredo/);
+    expect(validateBrowserPlan(plan([go, { do: 'fill', selector: '#nome', value: 'Maria' }]), false)).toBeNull();
+  });
+  it('log: extrai resultado e capturas; ignora lixo; não vaza segredo no trecho', () => {
+    const log = ['2026-11-30T10:00:00.1Z npm i', `2026-11-30T10:00:01.1Z ::UOB-SHOT::home::/9j/4AAQ==`, `2026-11-30T10:00:02.1Z ::UOB-SHOT::x::<script>`, `2026-11-30T10:00:03.1Z ::UOB-RESULT::${JSON.stringify({ status: 'ok', title: 'Example', url: 'https://example.com/', extracts: { h: 'Oi' }, steps: ['1 goto ok'], shots: [] })}`, 'token=ghp_' + 'z'.repeat(36)].join('\n');
+    const r = parseBrowserLog(log);
+    expect(r.result?.title).toBe('Example'); expect(r.result?.shots).toEqual([{ name: 'home', b64: '/9j/4AAQ==' }]);
+    expect(r.tail).not.toContain('ghp_'); expect(parseBrowserLog('sem nada').result).toBeNull();
+  });
+  it('provedor: dispara com plano em base64, acha pelo id e lê o resultado', async () => {
+    let sent: { inputs: { job_id: string; plan: string } } | null = null;
+    const res = { status: 'ok', title: 'T', url: 'https://example.com/', extracts: {}, steps: ['1 goto ok'], shots: [] };
+    const f: typeof fetch = async (input, init) => {
+      const u = String(input);
+      if (u.includes('/dispatches')) { sent = JSON.parse(String(init!.body)); return new Response(null, { status: 204 }); }
+      if (u.includes('/workflows/browser.yml/runs')) return new Response(JSON.stringify({ workflow_runs: [{ id: 5, status: 'completed', conclusion: 'success', html_url: 'u', display_title: 'browser t1s1' }] }));
+      if (u.includes('/runs/5/jobs')) return new Response(JSON.stringify({ jobs: [{ id: 6 }] }));
+      if (u.includes('/jobs/6/logs')) return new Response(`::UOB-RESULT::${JSON.stringify(res)}`);
+      return new Response('{}', { status: 404 });
+    };
+    const b = new GitHubBrowser('t', 'd/r', f);
+    await b.start('t1:s1', { domains: D, actions: [{ do: 'goto', url: 'https://example.com' }] });
+    expect(JSON.parse(atob(sent!.inputs.plan)).domains).toEqual(D);
+    expect((await b.status('t1:s1')).state).toBe('done');
+    expect((await b.result('t1:s1')).result?.title).toBe('T');
+    expect((await b.status('outra')).state).toBe('absent');
+  });
+  it('API: browser.read roda sem aprovação (R1); browser.act pede aprovação; plano fora de escopo é recusado', async () => {
+    const w = world(); await w.ready();
+    const mk = (tool: string, actions: unknown[]) => w.post('/api/tasks', { title: 't', steps: [{ id: 'a', tool, params: { repo: 'd/r', domains: D, actions } }] });
+    expect((await mk('browser.read', [{ do: 'goto', url: 'https://evil.com' }])).status).toBe(400);
+    const act = (await (await mk('browser.act', [{ do: 'goto', url: 'https://example.com' }, { do: 'click', text: 'Entrar' }])).json()) as { state: string; steps: { risk: string }[] };
+    expect(act.state).toBe('awaiting_approval'); expect(act.steps[0]!.risk).toBe('R2');
+    const rd = (await (await mk('browser.read', [{ do: 'goto', url: 'https://example.com' }])).json()) as { steps: { risk: string; status: string }[] };
+    expect(rd.steps[0]!.risk).toBe('R1'); expect(rd.steps[0]!.status).not.toBe('awaiting_approval');
+  });
+  it('evidência exige login e devolve imagem', async () => {
+    const w = world(); await w.ready();
+    expect((await handle(new Request('https://x/api/evidence/abc'), w.env, w.f)).status).toBe(401);
+    w.kv.store.set('evidence:abc', btoa('JPEGDATA'));
+    const r = await w.get('/api/evidence/abc'); expect(r.headers.get('content-type')).toBe('image/jpeg'); expect(await r.text()).toBe('JPEGDATA');
   });
 });

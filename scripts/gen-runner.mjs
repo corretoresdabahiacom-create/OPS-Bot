@@ -1,4 +1,4 @@
-// Embute .github/workflows/runner.yml no código do Worker (Workers não leem arquivos).
+// Embute os workflows do runner e do navegador no código do Worker (Workers não leem arquivos).
 import { readFileSync, writeFileSync } from 'node:fs';
-const yml = readFileSync('.github/workflows/runner.yml', 'utf8');
-writeFileSync('apps/api/src/runner-yml.ts', `// GERADO por scripts/gen-runner.mjs — não edite. Fonte: .github/workflows/runner.yml\nexport const RUNNER_SOURCE = ${JSON.stringify(yml)};\n`);
+const f = (n) => readFileSync(`.github/workflows/${n}.yml`, 'utf8');
+writeFileSync('apps/api/src/runner-yml.ts', `// GERADO por scripts/gen-runner.mjs — não edite. Fonte: .github/workflows/{runner,browser}.yml\nexport const RUNNER_SOURCE = ${JSON.stringify(f('runner'))};\nexport const BROWSER_SOURCE = ${JSON.stringify(f('browser'))};\n`);
