@@ -900,7 +900,7 @@ async function watch(env: Env, tasks: { state: string; updatedAt: number }[]): P
 }
 export async function resume(env0: Env, fetcher: typeof fetch = fetch): Promise<number> {
   const env: Env = { ...env0, VAULT: trackedKV(env0.VAULT) }; fetchers.set(env, fetcher);
-  if (new Date().getUTCMinutes() < 5) await reindex(env).catch(() => undefined); // 1×/hora: reconcilia os índices
+  if (new Date().getUTCHours() === 6 && new Date().getUTCMinutes() < 5) await reindex(env).catch(() => undefined); // 1×/dia (≈5 list()): reconcilia os índices
   let n = 0; const all = await listTasks(env); await watch(env, all);
   for (const t of all) if (t.state === 'running') { await runTask(env, fetcher, t, null); n++; }
   return n;
