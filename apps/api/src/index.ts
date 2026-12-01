@@ -497,7 +497,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
-    if (/^\/api\/(llm|watchdog|push|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (/^\/api\/(diag|llm|watchdog|push|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -797,6 +797,16 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return json({ ok: true, devices: Math.min(subs.length, 5) }, 201);
     }
     if (pathname === '/api/push/subscribe' && m === 'DELETE') { await env.VAULT.put('config:push', '[]'); await aud('push.clear', 'todos'); return json({ ok: true }); }
+    if (pathname === '/api/diag/kv' && m === 'GET') { // diagnóstico temporário: nunca expõe valores, só nomes de chave e erros brutos de list()
+      await requireOwner(req, env, fetcher);
+      const out: Record<string, unknown> = {};
+      for (const p of ['meta:conn:', 'meta:supabase:', 'secret:conn:', 'config:'] as const) {
+        try { const r = await env.VAULT.list({ prefix: p }); out[p] = { count: r.keys.length, names: r.keys.map((k) => k.name).slice(0, 20) }; }
+        catch (e) { out[p] = { error: String((e as Error)?.message ?? e) }; }
+      }
+      try { out['idx:meta:conn:'] = (await env.VAULT.get('idx:meta:conn:')) ?? null; } catch (e) { out['idx:meta:conn:'] = `erro: ${String((e as Error)?.message ?? e)}`; }
+      return json(out);
+    }
     if (pathname === '/api/watchdog' && m === 'GET') { await requireOwner(req, env, fetcher); return json({ last: await getConfig(env, 'watchdog', null), rules: { falhasPausa: FAIL_PAUSE, falhasDesativa: FAIL_DISABLE, janelaMin: WINDOW_MS / 60000 } }); }
     if (pathname === '/api/llm/status' && m === 'GET') { // quem está conectado, ordem da cadeia e quem respondeu por último (nenhuma chave sai daqui)
       const llm = await getLlm(env); const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');
