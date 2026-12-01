@@ -3,6 +3,7 @@ import type { ProviderConnection } from '@uob/contracts';
 import { StorePanel } from './Store';
 import { Providers } from './Providers';
 import { Mobile } from './Mobile';
+import { Agent } from './Agent';
 import { Media } from './Media';
 import { api, poll } from './api';
 
@@ -190,6 +191,7 @@ export function Settings() {
       <Providers />
       <Mobile />
       <Media />
+      <Agent />
       <Card title="FERRAMENTAS PERMITIDAS">
         <ul className="font-mono text-xs space-y-1.5">{tools.map((t) => <li key={t.id}><label className="flex items-center gap-2"><input type="checkbox" checked={!off.has(t.id)} onChange={(e) => save({ disabledTools: e.target.checked ? p.disabledTools.filter((x) => x !== t.id) : [...p.disabledTools, t.id] }, 'Ferramentas atualizadas.')} /> <span className="text-neon">{t.id}</span> <span className="text-slate-500">{t.kind}</span></label></li>)}</ul>
       </Card>

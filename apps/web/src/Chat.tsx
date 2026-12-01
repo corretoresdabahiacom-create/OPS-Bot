@@ -3,7 +3,7 @@ import type { ProviderConnection } from '@uob/contracts';
 import { api, apiImage, poll } from './api';
 
 interface Step { id: string; tool: string; params: Record<string, unknown>; status: string; risk?: string; reason?: string; error?: string; attempts: number; result?: unknown; evidence: { summary: string }[]; dependsOn: string[] }
-export interface TaskView { id: string; title: string; state: string; steps: Step[]; createdAt: number; deadLetter?: boolean }
+export interface TaskView { id: string; title: string; state: string; steps: Step[]; createdAt: number; deadLetter?: boolean; proposed?: boolean; origin?: string }
 const LIVE = ['running', 'awaiting_approval', 'intervention_required'];
 const BADGE: Record<string, string> = { done: 'text-acid border-acid/40', running: 'text-neon border-neon/40', pending: 'text-slate-400 border-white/10', awaiting_approval: 'text-amber-300 border-amber-300/50', failed: 'text-red-400 border-red-400/40', blocked: 'text-slate-500 border-white/10', cancelled: 'text-slate-500 border-white/10', intervention_required: 'text-amber-300 border-amber-300/50' };
 const LABEL: Record<string, string> = { done: 'concluída', running: 'em andamento', pending: 'na fila', awaiting_approval: 'aguarda sua aprovação', failed: 'falhou', blocked: 'bloqueada', cancelled: 'cancelada', intervention_required: 'precisa de você' };
@@ -42,7 +42,13 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
         </div>))}
       {err && <div className="text-red-400">{err}</div>}
       {['failed', 'intervention_required'].includes(t.state) && <button disabled={busy} onClick={() => act('/retry')} className="px-3 py-1.5 rounded-lg border border-warn/50 text-warn font-mono text-xs">↻ Reprocessar (pedirá nova aprovação)</button>}
-      {LIVE.includes(t.state) && <div className="flex gap-2">
+      {t.proposed && <div className="rounded-lg border border-amber-300/50 bg-amber-300/5 p-3 space-y-2">
+        <div className="text-amber-300">Proposta de {t.origin?.replace('agent:', '') ?? 'agente'}: nada foi executado. Confira as etapas acima. Ao aceitar, o motor segue as suas políticas e cada etapa que altera algo ainda pede a sua aprovação.</div>
+        <div className="flex gap-2">
+          <button disabled={busy} onClick={() => act('/accept')} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid hover:bg-acid/30">✓ Aceitar proposta</button>
+          <button disabled={busy} onClick={() => act('/cancel')} className="px-4 py-2 rounded-lg border border-red-400/40 text-red-400 hover:bg-red-400/10">✕ Descartar</button>
+        </div></div>}
+      {LIVE.includes(t.state) && !t.proposed && <div className="flex gap-2">
         <button disabled={busy} onClick={() => act('/run')} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">↻ Retomar</button>
         <button disabled={busy} onClick={() => act('/cancel')} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-400">Cancelar tarefa</button></div>}
     </div>

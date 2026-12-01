@@ -998,3 +998,54 @@ describe('Geração de imagem e vídeo (14 extra)', () => {
     expect((await w.post('/api/media/image', { prompt: 'x', provider: 'pollinations' })).status).toBe(423);
   });
 });
+
+describe('Canal de proposta para agentes (token só de proposta)', () => {
+  const asAgent = (w: ReturnType<typeof world>, tok: string, path: string, method = 'POST', b?: unknown) => w.handleRaw(new Request(`https://x${path}`, { method, headers: { authorization: `Bearer ${tok}` }, body: b ? JSON.stringify(b) : undefined }));
+  const STEPS = { title: 'Ler repo', steps: [{ id: 'a', tool: 'github.repo.read', params: { repo: 'o/r' } }] };
+  const mk = async (w: ReturnType<typeof world>) => (await (await w.post('/api/agent/tokens', { label: 'Claude Code', days: 3 })).json()) as { id: string; token: string; expiresAt: number };
+  it('token nasce com formato próprio, aparece uma vez e a listagem não revela segredo nem hash', async () => {
+    const w = world(); await w.ready(); const t = await mk(w);
+    expect(t.token).toMatch(/^uobp_[a-f0-9]{12}\.[a-f0-9]{48}$/);
+    const list = JSON.stringify(await (await w.get('/api/agent/tokens')).json());
+    expect(list).toContain(t.id); expect(list).not.toContain(t.token.split('.')[1]); expect(list).not.toContain('hash');
+    expect([...w.kv.store.values()].join('')).not.toContain(t.token.split('.')[1]); // no cofre só fica o hash
+  });
+  it('proposta fica parada: nada executa e nem o cron a toca até o dono aceitar', async () => {
+    const w = world(); await w.ready(); const t = await mk(w); const before = w.calls.length;
+    const r = await asAgent(w, t.token, '/api/agent/propose', 'POST', STEPS); expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string }; expect(w.calls.length).toBe(before);
+    const task = (await (await w.get(`/api/tasks/${id}`)).json()) as { proposed: boolean; state: string; origin: string; steps: { status: string }[] };
+    expect(task.proposed).toBe(true); expect(task.state).toBe('awaiting_approval'); expect(task.origin).toBe('agent:Claude Code'); expect(task.steps[0]!.status).toBe('pending');
+    expect((await w.post(`/api/tasks/${id}/run`)).status).toBe(200); expect(w.calls.length).toBe(before); // nem o "retomar" executa proposta não aceita
+    expect(((await (await w.get(`/api/tasks/${id}`)).json()) as { steps: { status: string; attempts: number }[] }).steps[0]).toMatchObject({ status: 'pending', attempts: 0 });
+    expect((await w.post(`/api/tasks/${id}/accept`)).status).toBe(200);
+    expect(((await (await w.get(`/api/tasks/${id}`)).json()) as { proposed: boolean }).proposed).toBe(false);
+    expect((await w.post(`/api/tasks/${id}/accept`)).status).toBe(409);
+  });
+  it('o token do agente não alcança nenhuma rota do dono (aprovar, políticas, estado, conexões, tokens)', async () => {
+    const w = world(); await w.ready(); const t = await mk(w);
+    const { id } = (await (await asAgent(w, t.token, '/api/agent/propose', 'POST', STEPS)).json()) as { id: string };
+    for (const [p, m] of [['/api/tasks', 'GET'], [`/api/tasks/${id}/accept`, 'POST'], [`/api/tasks/${id}/steps/a/approve`, 'POST'], ['/api/policy', 'POST'], ['/api/system/state', 'POST'], ['/api/connections', 'GET'], ['/api/agent/tokens', 'POST']] as const)
+      expect((await asAgent(w, t.token, p, m, m === 'POST' ? { state: 'ACTIVE' } : undefined)).status, `${m} ${p}`).toBeGreaterThanOrEqual(401);
+  });
+  it('token inválido, adulterado ou revogado é recusado; revogar vale na hora', async () => {
+    const w = world(); await w.ready(); const t = await mk(w);
+    expect((await asAgent(w, 'uobp_000000000000.' + '0'.repeat(48), '/api/agent/propose', 'POST', STEPS)).status).toBe(401);
+    expect((await asAgent(w, t.token.slice(0, -1) + (t.token.endsWith('0') ? '1' : '0'), '/api/agent/propose', 'POST', STEPS)).status).toBe(401);
+    expect((await w.handleRaw(new Request('https://x/api/agent/propose', { method: 'POST', body: JSON.stringify(STEPS) }))).status).toBe(401);
+    expect((await w.handleRaw(new Request(`https://x/api/agent/tokens/${t.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }))).status).toBe(200);
+    expect((await asAgent(w, t.token, '/api/agent/propose', 'POST', STEPS)).status).toBe(401);
+  });
+  it('validação, limite diário e kill switch', async () => {
+    const w = world(); await w.ready(); const t = await mk(w);
+    expect((await asAgent(w, t.token, '/api/agent/propose', 'POST', { title: 'x', steps: [{ id: 'a', tool: 'rm.tudo', params: {} }] })).status).toBe(400);
+    expect((await asAgent(w, t.token, '/api/agent/propose', 'POST', { title: 'x', steps: Array.from({ length: 11 }, (_, i) => ({ id: 's' + i, tool: 'github.repo.read', params: { repo: 'o/r' } })) })).status).toBe(400);
+    await w.kv.put('config:agentprop:' + new Date().toISOString().slice(0, 10), '30');
+    expect((await asAgent(w, t.token, '/api/agent/propose', 'POST', STEPS)).status).toBe(429);
+    await w.kv.delete('config:agentprop:' + new Date().toISOString().slice(0, 10));
+    await w.post('/api/system/state', { state: 'PAUSED' });
+    expect((await asAgent(w, t.token, '/api/agent/propose', 'POST', STEPS)).status).toBe(423); // pausado: ninguém propõe
+    await w.post('/api/system/state', { state: 'DISABLED' });
+    expect((await asAgent(w, t.token, '/api/agent/propose', 'POST', STEPS)).status).toBe(401); // DISABLED revoga os tokens emitidos antes
+  });
+});

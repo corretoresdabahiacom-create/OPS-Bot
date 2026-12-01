@@ -126,3 +126,9 @@ Entraram na cadeia de reserva: **OpenAI**, **Mistral**, **Hugging Face** (com ch
 
 ### Imagem: Pollinations passou a exigir chave
 - O endpoint antigo sem chave (`image.pollinations.ai`) responde 402 ao tráfego do Worker (funciona só em navegador). Trocado pela API nova `gen.pollinations.ai` com chave própria `sk_`/`pk_` (cadastro gratuito em enter.pollinations.ai), guardada cifrada no cofre via painel. Sem chave, a opção fica "sem conexão". Texto em cadeia via Pollinations não foi alterado.
+
+## Canal de proposta para agentes (Claude Code → bot)
+- O dono cria, em Configurações → "Canal para agentes", um token `uobp_…` (1–30 dias, mostrado uma vez; no cofre fica só o hash). `POST /api/agent/propose` com esse token cria uma **proposta** (≤10 etapas, ferramentas validadas, 30/dia). A proposta fica parada (`proposed`): nem o motor nem o cron a executam até o dono aceitar em Tarefas (`POST /api/tasks/:id/accept`); depois, políticas e aprovações por etapa seguem valendo.
+- O token não alcança nenhuma rota do dono (aprovar, política, estado, conexões, criar tokens). Sistema fora de ACTIVE bloqueia propostas (423); DISABLED/LOCKDOWN invalidam tokens emitidos antes (401). Revogação vale na hora.
+- Testes: 5 novos (formato/segredo, proposta parada, isolamento de rotas, revogação/adulteração, limites/kill switch); mutação da trava `proposed` detectada.
+- Limites: só propõe ferramentas do Registry (GitHub, Supabase, runner, navegador). Comandos do LEA/PowerShell ainda não passam por aqui (o `lea.ps1` segue sem prova no Windows).

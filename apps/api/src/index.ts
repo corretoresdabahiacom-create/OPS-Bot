@@ -48,6 +48,7 @@ function jwtPayload(t: string): Record<string, unknown> {
 }
 
 interface Ctx { token: string; orgId: string | null }
+interface AgentTok { id: string; label: string; hash: string; createdAt: number; expiresAt: number; revoked: boolean; uses: number; lastUsedAt?: number }
 /** Proprietário = sessão Supabase válida, com MFA (aal2) e papel owner (confirmado sob RLS com o próprio token). */
 async function requireOwner(req: Request, env: Env, fetcher: typeof fetch): Promise<Ctx> {
   if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) throw new HttpError(503, 'API sem SUPABASE_URL/SUPABASE_PUBLISHABLE_KEY.');
@@ -86,7 +87,7 @@ const bindKey = (projectId: string) => `binding:${projectId}`;
 /* ── Índices no KV: o plano gratuito da Cloudflare permite só ~1.000 list() por dia. Listas passam a vir de um índice (1 get). ──
    O índice é mantido nas gravações/remoções; um recálculo por hora (cron) corrige qualquer corrida rara. Chave faltando no índice
    só esconde o item (falha fechada: nunca o torna utilizável). */
-const IDX = ['task:', 'meta:conn:', 'meta:supabase:', 'binding:', 'config:bsess:'] as const;
+const IDX = ['task:', 'meta:conn:', 'meta:supabase:', 'binding:', 'config:bsess:', 'meta:agenttok:'] as const;
 const idxKey = (p: string) => `idx:${p}`;
 const isLimit = (e: unknown) => /limit exceeded/i.test(String((e as Error)?.message ?? e));
 const today = () => new Date().toISOString().slice(0, 10);
@@ -508,7 +509,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
-    if (/^\/api\/(llm|watchdog|push|media|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (/^\/api\/(llm|watchdog|push|media|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview|agent\/tokens)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -855,6 +856,39 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       await aud(`media.${kind}.generate:${provider}`, `${model} · "${prompt.slice(0, 60)}"`);
       return new Response(bytes, { headers: { 'content-type': kind === 'image' ? 'image/jpeg' : 'video/mp4', 'cache-control': 'no-store' } });
     }
+    /* ── Canal de proposta para agentes (Claude Code etc.): token que SÓ propõe. Nunca aprova, nunca altera política/estado; a tarefa fica parada até o dono aceitar. ── */
+    if (pathname === '/api/agent/tokens' && m === 'GET') return json((await readAll<AgentTok>(env, 'meta:agenttok:')).map(({ hash: _h, ...t }) => t));
+    if (pathname === '/api/agent/tokens' && m === 'POST') {
+      await assertActive(env);
+      const b = await body<{ label?: string; days?: number }>(req);
+      const id = crypto.randomUUID().replace(/-/g, '').slice(0, 12), secret = [...crypto.getRandomValues(new Uint8Array(24))].map((x) => x.toString(16).padStart(2, '0')).join('');
+      const days = Math.min(30, Math.max(1, Math.floor(Number(b.days ?? 7)) || 7));
+      const rec: AgentTok = { id, label: String(b.label ?? 'Claude Code').trim().slice(0, 40) || 'Claude Code', hash: await sha256(secret), createdAt: Date.now(), expiresAt: Date.now() + days * 86_400_000, revoked: false, uses: 0 };
+      await env.VAULT.put(`meta:agenttok:${id}`, JSON.stringify(rec)); await aud('agent.token.create', `${rec.label} (${days}d)`);
+      const { hash: _h, ...pub } = rec; return json({ ...pub, token: `uobp_${id}.${secret}` }, 201); // o token só aparece agora; no cofre fica apenas o hash
+    }
+    const atok = pathname.match(/^\/api\/agent\/tokens\/([a-f0-9]{12})$/);
+    if (atok && m === 'DELETE') {
+      const raw = await env.VAULT.get(`meta:agenttok:${atok[1]}`); if (!raw) throw new HttpError(404, 'Token não encontrado.');
+      await env.VAULT.put(`meta:agenttok:${atok[1]}`, JSON.stringify({ ...(JSON.parse(raw) as AgentTok), revoked: true })); await aud('agent.token.revoke', atok[1]!); return json({ ok: true });
+    }
+    if (pathname === '/api/agent/propose' && m === 'POST') {
+      const bearer = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
+      const tm = bearer.match(/^uobp_([a-f0-9]{12})\.([a-f0-9]{48})$/); if (!tm) throw new HttpError(401, 'Token de proposta inválido.');
+      const raw = await env.VAULT.get(`meta:agenttok:${tm[1]}`); const tok = raw ? (JSON.parse(raw) as AgentTok) : null;
+      if (!tok || tok.revoked || tok.expiresAt < Date.now() || !safeEqual(tok.hash, await sha256(tm[2]!))) throw new HttpError(401, 'Token de proposta inválido, expirado ou revogado.');
+      let rbSov = 0; try { rbSov = (await readSov(env)).revokedBefore; } catch { rbSov = Number(await env.VAULT.get('config:revokedBefore').catch(() => null) ?? 0) || 0; }
+      if (Math.floor(tok.createdAt / 1000) < Math.max(rbSov, lockSeconds(env))) throw new HttpError(401, 'Token revogado pelo kill switch.');
+      await assertActive(env);
+      const dk = `config:agentprop:${day()}`; const n = Number((await env.VAULT.get(dk)) ?? '0'); if (n >= 30) throw new HttpError(429, 'Limite diário de propostas (30) atingido.');
+      const b = await body<{ title?: string; steps?: StepSpec[] }>(req);
+      if (!Array.isArray(b.steps) || b.steps.length > 10) throw new HttpError(400, 'Envie de 1 a 10 etapas.');
+      let task: Task; try { task = createTask(String(b.title ?? 'Proposta do agente'), 'org', b.steps, (await engineDeps(env, fetcher)).tools, `agent:${tok.label}`); } catch (e) { throw new HttpError(400, (e as Error).message); }
+      task.proposed = true; task.state = 'awaiting_approval'; task.pendingAudit.push({ action: 'task.propose', resource: `${task.id} por ${tok.label}`, result: 'ok' });
+      await saveTask(env)(task); await env.VAULT.put(dk, String(n + 1)); await env.VAULT.put(`meta:agenttok:${tok.id}`, JSON.stringify({ ...tok, uses: tok.uses + 1, lastUsedAt: Date.now() }));
+      await notifyOwner(env, fetcher);
+      return json({ id: task.id, state: task.state, note: 'Proposta registrada. Nada executa até o dono aceitar no painel.' }, 201);
+    }
     if (pathname === '/api/policy' && m === 'GET') return json({ mode: await getConfig(env, 'mode', 'conservative'), rules: await getConfig<PolicyRule[]>(env, 'rules', []), disabledTools: await getConfig<string[]>(env, 'disabledTools', []), llm: await getLlm(env), models: (await import('@uob/security')).LLM_MODELS });
     if (pathname === '/api/policy' && m === 'POST') { // somente o proprietário: nem o orquestrador, nem agentes, nem a IA chegam aqui
       const b = await body<{ rules?: unknown; disabledTools?: unknown; llm?: Partial<LlmConfig> }>(req);
@@ -894,11 +928,17 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       await aud('task.create', `${task.id}: ${task.title}`);
       return json(await runTask(env, fetcher, task, ctx), 201);
     }
-    const tk = pathname.match(/^\/api\/tasks\/([\w-]+)(?:\/(run|cancel|retry)|\/steps\/([\w-]+)\/(approve|reject))?$/);
+    const tk = pathname.match(/^\/api\/tasks\/([\w-]+)(?:\/(run|cancel|retry|accept)|\/steps\/([\w-]+)\/(approve|reject))?$/);
     if (tk) {
       const task = await loadTask(env, tk[1]!);
       if (!tk[2] && !tk[3] && m === 'GET') return json(task);
       if (tk[2] === 'run' && m === 'POST') { await assertActive(env); return json(await runTask(env, fetcher, task, ctx)); }
+      if (tk[2] === 'accept' && m === 'POST') { // o dono revisa a proposta do agente e só então ela passa a existir para o motor (políticas e aprovações por etapa continuam valendo)
+        await assertActive(env);
+        if (!task.proposed) throw new HttpError(409, 'Essa tarefa não é uma proposta pendente.');
+        task.proposed = false; task.state = 'running'; task.pendingAudit.push({ action: 'task.accept', resource: task.id, result: 'ok' });
+        await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx));
+      }
       if (tk[2] === 'retry' && m === 'POST') { await assertActive(env); try { retryFailed(task); } catch (e) { throw new HttpError(409, (e as Error).message); } await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx)); }
       if (tk[2] === 'cancel' && m === 'POST') { cancelTask(task); await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx)); }
       if (tk[3] && m === 'POST') {

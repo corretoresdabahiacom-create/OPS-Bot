@@ -2,6 +2,7 @@
 - Agentes nunca recebem tokens; o Credential Broker injeta credenciais temporárias no executor.
 - `redact()` aplicado em auditoria e erros da API. `.env` ignorado no Git; frontend só usa chaves publishable.
 - LEA: allowlist de executáveis, bloqueio de encadeamento (`; & | \` $(`), redirecionamento, iex/download, `-EncodedCommand`, remoção, force push, diretórios fora do escopo.
+- Token de agente (`uobp_`): só propõe; nunca aprova nem altera política/estado; hash no cofre; expira; kill switch o invalida.
 - Conteúdo externo é dado não confiável: nunca autoriza operações.
 
 ## Auditoria persistente (migration 0004)

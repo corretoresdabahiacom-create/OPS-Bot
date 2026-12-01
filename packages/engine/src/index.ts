@@ -15,7 +15,7 @@ export interface Step {
 }
 export interface Task {
   id: string; title: string; orgId: string; createdAt: number; updatedAt: number; state: TaskState;
-  steps: Step[]; leaseUntil?: number; deadLetter?: boolean; origin?: string; notified?: string[];
+  steps: Step[]; leaseUntil?: number; deadLetter?: boolean; origin?: string; proposed?: boolean; notified?: string[];
   pendingAudit: { action: string; resource: string; result: 'ok' | 'denied' | 'error' }[];
 }
 export interface StepInfo { key: string; attempt: number; startedAt: number }
@@ -201,6 +201,7 @@ async function runStep(task: Task, s: Step, d: Deps): Promise<void> {
 export async function tick(task: Task, d: Deps): Promise<Task> {
   const now = d.now ?? Date.now;
   if (['done', 'failed', 'cancelled'].includes(task.state)) return task;
+  if (task.proposed) return task; // proposta de agente: nada executa (nem pelo cron) até o dono aceitar
   if (task.leaseUntil && task.leaseUntil > now()) return task; // outra execução está cuidando
   task.leaseUntil = now() + 60_000; task.updatedAt = now();
   const t0 = now();
