@@ -6,24 +6,34 @@ export type MediaProvider = 'pollinations' | 'huggingface' | 'segmind';
 export const MEDIA_IMAGE_PROVIDERS: MediaProvider[] = ['pollinations', 'huggingface', 'segmind'];
 export const MEDIA_VIDEO_PROVIDERS: MediaProvider[] = ['huggingface', 'segmind'];
 export const DEFAULT_MEDIA_MODELS = {
-  image: { pollinations: 'turbo', huggingface: 'black-forest-labs/FLUX.1-schnell', segmind: 'sdxl1.0-txt2img' },
+  image: { pollinations: 'flux', huggingface: 'black-forest-labs/FLUX.1-schnell', segmind: 'sdxl1.0-txt2img' },
   video: { huggingface: 'Wan-AI/Wan2.1-T2V-1.3B', segmind: 'seedance-v1-lite-text-to-video' },
 } as const;
+export const POLLINATIONS_RE = /^(sk|pk)_[A-Za-z0-9_-]{16,80}$/;
 export const SEGMIND_RE = /^SG_[A-Za-z0-9]{20,60}$/i;
 
 export class MediaError extends Error { constructor(message: string) { super(message); } }
 const bad = (prompt: string) => !prompt.trim() || prompt.length > 2000;
 
-/** Pollinations (gratuito, sem chave): devolve os bytes da imagem direto. */
-export async function pollinationsImage(prompt: string, f: F, opts: { width?: number; height?: number; model?: string } = {}): Promise<ArrayBuffer> {
+/** Pollinations (API nova gen.pollinations.ai): exige chave própria (cadastro gratuito em enter.pollinations.ai). O endpoint antigo sem chave passou a responder 402 ao tráfego de servidor. */
+export async function pollinationsImage(key: string, prompt: string, f: F, opts: { width?: number; height?: number; model?: string } = {}): Promise<ArrayBuffer> {
   if (bad(prompt)) throw new MediaError('Descreva a imagem (até 2000 caracteres).');
   const w = Math.min(Math.max(opts.width ?? 1024, 256), 1536), h = Math.min(Math.max(opts.height ?? 1024, 256), 1536);
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&nologo=true&model=${encodeURIComponent(opts.model ?? DEFAULT_MEDIA_MODELS.image.pollinations)}&seed=${Math.floor(Math.random() * 1e9)}`;
-  let r: Response; try { r = await f(url, { signal: AbortSignal.timeout(60_000) }); } catch { throw new MediaError('Pollinations: sem resposta (tente de novo).'); }
-  if (r.status === 402) throw new MediaError(`Pollinations: o modelo "${opts.model ?? DEFAULT_MEDIA_MODELS.image.pollinations}" agora exige conta/pagamento — tente outro modelo gratuito ou use Hugging Face/Segmind.`);
-  if (r.status === 429) throw new MediaError('Pollinations: limite de pedidos por minuto atingido — tente de novo em instantes.');
+  const url = `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?width=${w}&height=${h}&nologo=true&model=${encodeURIComponent(opts.model ?? DEFAULT_MEDIA_MODELS.image.pollinations)}&seed=${Math.floor(Math.random() * 1e9)}`;
+  let r: Response; try { r = await f(url, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(60_000) }); } catch { throw new MediaError('Pollinations: sem resposta (tente de novo).'); }
+  if (r.status === 401 || r.status === 403) throw new MediaError('Pollinations: chave recusada.');
+  if (r.status === 402) throw new MediaError('Pollinations: saldo ("pollen") insuficiente ou modelo pago — veja enter.pollinations.ai.');
+  if (r.status === 429) throw new MediaError('Pollinations: limite de pedidos atingido — tente de novo em instantes.');
   if (!r.ok) throw new MediaError(`Pollinations respondeu ${r.status}.`);
   return await r.arrayBuffer();
+}
+
+export async function verifyPollinations(key: string, f: F): Promise<{ ok: boolean; details: string[]; warnings: string[]; error?: string }> {
+  const r = await f('https://gen.pollinations.ai/account/balance', { headers: { authorization: `Bearer ${key}` } }).catch(() => null);
+  if (!r) return { ok: false, details: [], warnings: [], error: 'Não consegui falar com a Pollinations.' };
+  if (r.status === 401 || r.status === 403) return { ok: false, details: [], warnings: [], error: 'Chave da Pollinations recusada.' };
+  if (!r.ok) return { ok: false, details: [], warnings: [], error: `Pollinations respondeu ${r.status}.` };
+  return { ok: true, details: ['Geração de imagem (nível gratuito com chave própria).'], warnings: [] };
 }
 
 /** Hugging Face Inference (chave do usuário; nível gratuito costuma ser lento e pode falhar/enfileirar). Serve imagem e vídeo pelo mesmo formato. */

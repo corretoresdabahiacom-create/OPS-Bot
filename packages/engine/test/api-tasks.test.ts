@@ -37,7 +37,8 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.startsWith('https://api.anthropic.com/v1/messages') && llmDown) return new Response('{}', { status: 500 });
     if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
     if (url.startsWith('https://fcm.googleapis.com/')) { pushCalls.push(String(init?.body ?? '')); return new Response(null, { status: 201 }); }
-    if (url.startsWith('https://image.pollinations.ai/prompt/')) { mediaCalls.push(url); return mediaMode === 'fail' ? new Response('erro', { status: 503 }) : new Response(new Uint8Array([1, 2, 3])); }
+    if (url === 'https://gen.pollinations.ai/account/balance') return mediaMode === 'auth' ? new Response('', { status: 401 }) : new Response('{"balance":1}');
+    if (url.startsWith('https://gen.pollinations.ai/image/')) { mediaCalls.push(url); return mediaMode === 'fail' ? new Response('erro', { status: 503 }) : new Response(new Uint8Array([1, 2, 3])); }
     if (url.startsWith('https://router.huggingface.co/hf-inference/models/')) { mediaCalls.push(url); return mediaMode === 'fail' ? new Response('dormindo', { status: 503 }) : mediaMode === 'auth' ? new Response('', { status: 401 }) : new Response(new Uint8Array([4, 5, 6])); }
     if (url === 'https://api.segmind.com/v1/sdxl1.0-txt2img' && init?.method === 'POST') { mediaCalls.push(url); const d = JSON.parse(String(init.body)) as { prompt: string }; if (d.prompt === 'teste') return mediaMode === 'auth' ? new Response('', { status: 401 }) : new Response(new Uint8Array([9])); return mediaMode === 'fail' ? new Response('', { status: 402 }) : new Response(new Uint8Array([7, 8])); }
     if (url.startsWith('https://api.supabase.com/v1/organizations')) return new Response(JSON.stringify([{ id: 'org-1', name: 'Minha Org' }]));
@@ -957,16 +958,20 @@ describe('Aviso no celular (14.3)', () => {
 });
 
 describe('Geração de imagem e vídeo (14 extra)', () => {
-  const SG = 'SG_' + 'h'.repeat(24), HF = 'hf_' + 'i'.repeat(30);
+  const PK = 'sk_' + 'p'.repeat(24), SG = 'SG_' + 'h'.repeat(24), HF = 'hf_' + 'i'.repeat(30);
   it('status lista provedores e exige dono', async () => {
     const w = world(); await w.ready();
     expect((await handle(new Request('https://x/api/media/status'), w.env, w.f)).status).toBe(401);
     const st = (await (await w.get('/api/media/status')).json()) as { image: { id: string; connected: boolean }[] };
-    expect(st.image.find((p) => p.id === 'pollinations')?.connected).toBe(true);
+    expect(st.image.find((p) => p.id === 'pollinations')?.connected).toBe(false);
     expect(st.image.find((p) => p.id === 'huggingface')?.connected).toBe(false);
   });
-  it('Pollinations: gera imagem sem nenhuma chave; vídeo é recusado (Pollinations não faz vídeo)', async () => {
+  it('Pollinations: exige chave própria (sk_/pk_); gera imagem depois de conectar; vídeo é recusado', async () => {
     const w = world(); await w.ready();
+    expect((await w.post('/api/media/image', { prompt: 'um gato astronauta', provider: 'pollinations' })).status).toBe(409);
+    expect((await w.post('/api/connections/pollinations', { token: 'sk_curta' })).status).toBe(400);
+    w.setMediaMode('auth'); expect((await w.post('/api/connections/pollinations', { token: PK })).status).toBe(400);
+    w.setMediaMode('ok'); expect((await w.post('/api/connections/pollinations', { token: PK })).status).toBe(201);
     const r = await w.post('/api/media/image', { prompt: 'um gato astronauta', provider: 'pollinations' });
     expect(r.status).toBe(200); expect(r.headers.get('content-type')).toBe('image/jpeg'); expect(w.mediaCalls.length).toBe(1);
     expect((await w.post('/api/media/video', { prompt: 'x', provider: 'pollinations' })).status).toBe(400);
@@ -986,7 +991,7 @@ describe('Geração de imagem e vídeo (14 extra)', () => {
     w.setMediaMode('ok'); expect((await w.post('/api/media/image', { prompt: 'poster', provider: 'segmind' })).status).toBe(200);
   });
   it('limite diário (40) e kill switch bloqueiam; nada sai sem o dono', async () => {
-    const w = world(); await w.ready(); await w.kv.put('config:media:' + new Date().toISOString().slice(0, 10), '40');
+    const w = world(); await w.ready(); await w.post('/api/connections/pollinations', { token: PK }); await w.kv.put('config:media:' + new Date().toISOString().slice(0, 10), '40');
     expect((await w.post('/api/media/image', { prompt: 'x', provider: 'pollinations' })).status).toBe(429);
     await w.kv.delete('config:media:' + new Date().toISOString().slice(0, 10));
     await w.post('/api/system/state', { state: 'PAUSED' });

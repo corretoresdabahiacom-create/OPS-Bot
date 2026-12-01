@@ -10,7 +10,7 @@ import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, type Ports } from './tools';
 import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
-import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifySegmind, type MediaProvider } from '@uob/connectors';
+import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, POLLINATIONS_RE, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifyPollinations, verifySegmind, type MediaProvider } from '@uob/connectors';
 
 export interface KV {
   get(key: string): Promise<string | null>;
@@ -611,7 +611,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
 
     /* ── GitHub / Cloudflare: valida o token, cifra no cofre, guarda só metadados ── */
     if (pathname === '/api/connections' && m === 'GET') return json(await readAll<ProviderConnection>(env, 'meta:conn:'));
-    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface|segmind)$/);
+    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface|segmind|pollinations)$/);
     if (prov && m === 'POST') {
       const provider = prov[1] as ProviderConnection['provider'];
       const b = await body<{ label?: string; token?: string; repo?: string }>(req);
@@ -619,8 +619,9 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       if (token.length < 20 || token.length > 400 || /\s/.test(token)) throw new HttpError(400, 'Token inválido.');
       const label = String(b.label ?? '').trim().slice(0, 60) || (provider === 'github' ? 'GitHub' : provider === 'cloudflare' ? 'Cloudflare' : provider === 'anthropic' ? 'Claude API' : provider);
       if (provider === 'segmind' && !SEGMIND_RE.test(token)) throw new HttpError(400, 'Chave da Segmind inválida (começa com SG_).');
-      if (provider !== 'github' && provider !== 'cloudflare' && provider !== 'segmind' && !isProviderKey(provider, token)) throw new HttpError(400, provider === 'anthropic' ? 'Chave inválida: a da Claude API começa com sk-ant-.' : `Chave inválida para ${provider}: confira se copiou inteira, do provedor certo.`);
-      const v = provider === 'github' ? await verifyGithub(token, b.repo?.trim() || undefined, fetcher) : provider === 'anthropic' ? await verifyAnthropic(token, fetcher) : provider === 'cloudflare' ? await verifyCloudflare(token, fetcher) : provider === 'segmind' ? await verifySegmind(token, fetcher) : await verifyProviderKey(provider, token, fetcher);
+      if (provider === 'pollinations' && !POLLINATIONS_RE.test(token)) throw new HttpError(400, 'Chave da Pollinations inválida (começa com sk_ ou pk_).');
+      if (provider !== 'github' && provider !== 'cloudflare' && provider !== 'segmind' && provider !== 'pollinations' && !isProviderKey(provider, token)) throw new HttpError(400, provider === 'anthropic' ? 'Chave inválida: a da Claude API começa com sk-ant-.' : `Chave inválida para ${provider}: confira se copiou inteira, do provedor certo.`);
+      const v = provider === 'github' ? await verifyGithub(token, b.repo?.trim() || undefined, fetcher) : provider === 'anthropic' ? await verifyAnthropic(token, fetcher) : provider === 'cloudflare' ? await verifyCloudflare(token, fetcher) : provider === 'segmind' ? await verifySegmind(token, fetcher) : provider === 'pollinations' ? await verifyPollinations(token, fetcher) : await verifyProviderKey(provider, token, fetcher);
       if (!v.ok) throw new HttpError(400, v.error ?? 'Token recusado.');
       const id = crypto.randomUUID();
       await env.VAULT.put(`secret:conn:${id}`, await seal(token, requireVault(env), id));
@@ -829,7 +830,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       await requireOwner(req, env, fetcher);
       const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');
       return json({
-        image: MEDIA_IMAGE_PROVIDERS.map((p) => ({ id: p, connected: p === 'pollinations' || conns.some((c) => c.provider === p) })),
+        image: MEDIA_IMAGE_PROVIDERS.map((p) => ({ id: p, connected: conns.some((c) => c.provider === p) })),
         video: MEDIA_VIDEO_PROVIDERS.map((p) => ({ id: p, connected: conns.some((c) => c.provider === p) })),
       });
     }
@@ -848,8 +849,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       const model = b.model?.trim() || DEFAULT_MEDIA_MODELS[kind][provider as keyof (typeof DEFAULT_MEDIA_MODELS)[typeof kind]];
       let bytes: ArrayBuffer;
       try {
-        if (provider === 'pollinations') { if (kind !== 'image') throw new MediaError('Pollinations só gera imagem.'); bytes = await pollinationsImage(prompt, fetcher, { model }); }
-        else { const { token } = await connToken(env, provider, undefined, true); bytes = provider === 'huggingface' ? await hfMedia(token, model, prompt, fetcher) : await segmindMedia(token, model, prompt, fetcher); }
+        { const { token } = await connToken(env, provider, undefined, true); bytes = provider === 'pollinations' ? await pollinationsImage(token, prompt, fetcher, { model }) : provider === 'huggingface' ? await hfMedia(token, model, prompt, fetcher) : await segmindMedia(token, model, prompt, fetcher); }
       } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(e instanceof MediaError ? 502 : 500, redact(String((e as Error)?.message ?? e)).slice(0, 300)); }
       await env.VAULT.put(day_, String(used + 1));
       await aud(`media.${kind}.generate:${provider}`, `${model} · "${prompt.slice(0, 60)}"`);

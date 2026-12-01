@@ -123,3 +123,6 @@ Entraram na cadeia de reserva: **OpenAI**, **Mistral**, **Hugging Face** (com ch
 - **Segmind** (pago, chave própria `SG_...`): imagem e vídeo, cobrado por geração; a senha do banco/chave nunca volta ao navegador.
 - `POST /api/media/image` e `/api/media/video` (dono, sistema ACTIVE, 40 gerações/dia): devolve os bytes direto (sem guardar nada no servidor). UI em Configurações → "Gerar imagem e vídeo".
 - Krea não tem API própria separada necessária: os modelos Krea de imagem já aparecem dentro do catálogo da Segmind.
+
+### Imagem: Pollinations passou a exigir chave
+- O endpoint antigo sem chave (`image.pollinations.ai`) responde 402 ao tráfego do Worker (funciona só em navegador). Trocado pela API nova `gen.pollinations.ai` com chave própria `sk_`/`pk_` (cadastro gratuito em enter.pollinations.ai), guardada cifrada no cofre via painel. Sem chave, a opção fica "sem conexão". Texto em cadeia via Pollinations não foi alterado.
