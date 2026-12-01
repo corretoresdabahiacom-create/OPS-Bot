@@ -787,7 +787,10 @@ describe('COTA DO KV (plano gratuito: ~1.000 list()/dia)', () => {
     const w = world(); await w.ready(); const c = spy(w); c.fail = true;
     expect((await w.get('/api/overview')).status).toBe(200); expect((await w.get('/api/connections')).status).toBe(200);
     expect([...w.kv.store.keys()].filter((k) => k.startsWith('idx:'))).toEqual([]); // nenhum índice parcial
-    c.fail = false; const l = (await (await w.get('/api/connections')).json()) as unknown[]; expect(l.length).toBe(1); // depois da cota, tudo reaparece
+    c.fail = false;
+    expect(((await (await w.get('/api/connections')).json()) as unknown[]).length).toBe(0); // dia ainda "morto": não martela list() de novo sozinho
+    expect((await w.post('/api/system/reconcile', {})).status).toBe(200); // só o recálculo manual (ou o cron diário) destrava
+    const l = (await (await w.get('/api/connections')).json()) as unknown[]; expect(l.length).toBe(1); // agora reaparece
   });
   it('resume reconcilia índices e acha tarefa em execução fora do índice', async () => {
     const w = world(); await w.ready(); await w.post('/api/tasks', plan); const idx = [...w.kv.store.keys()].filter((k) => k.startsWith('idx:task:'));

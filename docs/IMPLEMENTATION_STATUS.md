@@ -106,3 +106,10 @@ Ordem definida pelo dono em 2026-12-01:
 ## Fase 14 — Itens 3 e 4 implementados
 **14.3 Aviso no celular.** Web Push VAPID (ES256) *sem carga*: o aviso não leva dado algum; aprovar continua exigindo login + MFA (aal2) no painel. Chave VAPID privada cifrada no cofre; endpoints restritos a serviços de push conhecidos (anti-SSRF); aparelhos que cancelam (404/410) são removidos; no máx. 5. Dispara 1× quando um passo entra em `awaiting_approval`. UI: Configurações → "Celular e novos projetos". Service worker: `apps/web/public/sw.js`.
 **14.4 Projeto Supabase automático.** `POST /api/supabase/projects` (dono + MFA, sistema ACTIVE, `confirm:true`): conta escolhida com vaga (contagem ao vivo; recusa 409 no limite), senha do banco aleatória só no cofre (`secret:dbpass:<ref>`), nunca devolvida; auditado. Não existe ferramenta autônoma para isso: só o dono cria.
+
+## Correção: índice do KV martelando list() o dia todo
+Causa raiz real de "conexões/contas Supabase sumiram": sempre que faltava um índice, qualquer leitura OU escrita tentava `list()` de novo, inclusive em paralelo (vários widgets do painel). Isso varria a cota diária (~1.000/dia no plano grátis) e, uma vez esgotada, cada chamada seguinte tentava de novo e falhava de novo, o dia inteiro.
+- Agora: 1ª tentativa de `list()` por prefixo é normal; se vier "cota esgotada", o bot grava `config:listdown` (a data de hoje) e **para de tentar `list()` pelo resto do dia** — passa a responder vazio (nunca solta credencial) em vez de martelar.
+- Índice vazio também é gravado (antes só gravava se achasse algo, por isso ficava recalculando à toa quando não havia nada ainda).
+- Recuperação: o recálculo diário (madrugada) já limpa isso sozinho; o dono também pode forçar com **Controle Soberano → Reconciliar índices agora** (`POST /api/system/reconcile`, no máx. 1×/10 min).
+- O diagnóstico usado para achar isso (`/api/diag/kv`) foi removido depois de confirmar a causa.

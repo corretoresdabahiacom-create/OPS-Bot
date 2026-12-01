@@ -88,6 +88,15 @@ const bindKey = (projectId: string) => `binding:${projectId}`;
 const IDX = ['task:', 'meta:conn:', 'meta:supabase:', 'binding:', 'config:bsess:'] as const;
 const idxKey = (p: string) => `idx:${p}`;
 const isLimit = (e: unknown) => /limit exceeded/i.test(String((e as Error)?.message ?? e));
+const today = () => new Date().toISOString().slice(0, 10);
+/** Evita martelar list() pelo resto do dia depois da 1ª recusa por cota (1 get(), nunca list(), para checar). */
+async function listDeadToday(kv: KV): Promise<boolean> { return (await kv.get('config:listdown')) === today(); }
+async function markListDead(kv: KV): Promise<void> { await kv.put('config:listdown', today()).catch(() => undefined); }
+/** list() com desligamento automático pelo resto do dia após a 1ª recusa por cota; nunca lança por cota (devolve null). */
+async function safeList(kv: KV, prefix: string): Promise<string[] | null> {
+  if (await listDeadToday(kv)) return null;
+  try { return (await kv.list({ prefix })).keys.map((k) => k.name); } catch (e) { if (!isLimit(e)) throw e; await markListDead(kv); return null; }
+}
 function trackedKV(kv: KV): KV {
   const pre = (k: string) => IDX.find((x) => k.startsWith(x));
   const load = async (p: string): Promise<string[] | null> => { const r = await kv.get(idxKey(p)); return r ? (JSON.parse(r) as string[]) : null; };
@@ -96,7 +105,7 @@ function trackedKV(kv: KV): KV {
     put: async (k, v) => {
       await kv.put(k, v); const p = pre(k); if (!p) return;
       let ids = await load(p);
-      if (!ids) { try { ids = (await kv.list({ prefix: p })).keys.map((x) => x.name); } catch { return; } } // sem índice e sem como montá-lo agora: não cria índice parcial
+      if (!ids) { ids = await safeList(kv, p); if (!ids) return; } // 1ª vez: monta via list() (só 1x; índice some, não tenta de novo se a cota já morreu hoje)
       else if (ids.includes(k)) return; else ids = [k, ...ids];
       await kv.put(idxKey(p), JSON.stringify(ids.slice(0, 2000)));
     },
@@ -109,8 +118,8 @@ async function readAll<T>(env: Env, prefix: string, limit = 500): Promise<T[]> {
   const raw = (IDX as readonly string[]).includes(prefix) ? await env.VAULT.get(idxKey(prefix)) : null;
   if (raw) names = JSON.parse(raw) as string[];
   else {
-    try { names = (await env.VAULT.list({ prefix })).keys.map((k) => k.name); } catch (e) { if (isLimit(e)) return []; throw e; } // cota diária do KV esgotada: lista vazia (nunca libera credencial)
-    if ((IDX as readonly string[]).includes(prefix)) { try { await env.VAULT.put(idxKey(prefix), JSON.stringify(names.slice(0, 2000))); } catch { /* tenta depois */ } }
+    const got = await safeList(env.VAULT, prefix); names = got ?? []; // índice ausente: 1 tentativa de list() (desligada pelo resto do dia se a cota já morreu)
+    if (got && (IDX as readonly string[]).includes(prefix)) await env.VAULT.put(idxKey(prefix), JSON.stringify(got.slice(0, 2000))).catch(() => undefined); // grava mesmo vazio: evita repetir list() à toa
   }
   const out = await Promise.all(names.slice(0, limit).map(async (n) => { const r = await env.VAULT.get(n); return r ? (JSON.parse(r) as T) : null; }));
   return out.filter((x): x is Awaited<T> & {} => x !== null) as T[];
@@ -497,7 +506,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
-    if (/^\/api\/(diag|llm|watchdog|push|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (/^\/api\/(llm|watchdog|push|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -797,15 +806,14 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return json({ ok: true, devices: Math.min(subs.length, 5) }, 201);
     }
     if (pathname === '/api/push/subscribe' && m === 'DELETE') { await env.VAULT.put('config:push', '[]'); await aud('push.clear', 'todos'); return json({ ok: true }); }
-    if (pathname === '/api/diag/kv' && m === 'GET') { // diagnóstico temporário: nunca expõe valores, só nomes de chave e erros brutos de list()
+    if (pathname === '/api/system/reconcile' && m === 'POST') { // recálculo manual dos índices (o mesmo da rotina diária); no máx. 1x a cada 10 min para não gastar a cota à toa
       await requireOwner(req, env, fetcher);
-      const out: Record<string, unknown> = {};
-      for (const p of ['meta:conn:', 'meta:supabase:', 'secret:conn:', 'config:'] as const) {
-        try { const r = await env.VAULT.list({ prefix: p }); out[p] = { count: r.keys.length, names: r.keys.map((k) => k.name).slice(0, 20) }; }
-        catch (e) { out[p] = { error: String((e as Error)?.message ?? e) }; }
-      }
-      try { out['idx:meta:conn:'] = (await env.VAULT.get('idx:meta:conn:')) ?? null; } catch (e) { out['idx:meta:conn:'] = `erro: ${String((e as Error)?.message ?? e)}`; }
-      return json(out);
+      const last = await getConfig<number>(env, 'reconcile', 0);
+      if (Date.now() - last < 10 * 60_000) throw new HttpError(429, 'Aguarde alguns minutos: já recalculado há pouco.');
+      await env.VAULT.put('config:reconcile', String(Date.now())); await env.VAULT.delete('config:listdown'); // tenta de novo mesmo se a cota tinha "morrido" hoje
+      const errors: string[] = []; for (const p of IDX) { try { await env.VAULT.put(idxKey(p), JSON.stringify((await env.VAULT.list({ prefix: p })).keys.map((x) => x.name).slice(0, 2000))); } catch (e) { errors.push(`${p}: ${isLimit(e) ? 'cota de list() esgotada hoje' : String((e as Error)?.message ?? e)}`); if (isLimit(e)) await markListDead(env.VAULT); } }
+      await aud('system.reconcile', errors.length ? `com erros: ${errors.join('; ')}` : 'ok');
+      return json({ ok: errors.length === 0, errors });
     }
     if (pathname === '/api/watchdog' && m === 'GET') { await requireOwner(req, env, fetcher); return json({ last: await getConfig(env, 'watchdog', null), rules: { falhasPausa: FAIL_PAUSE, falhasDesativa: FAIL_DISABLE, janelaMin: WINDOW_MS / 60000 } }); }
     if (pathname === '/api/llm/status' && m === 'GET') { // quem está conectado, ordem da cadeia e quem respondeu por último (nenhuma chave sai daqui)
