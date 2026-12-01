@@ -113,3 +113,6 @@ Causa raiz real de "conexões/contas Supabase sumiram": sempre que faltava um í
 - Índice vazio também é gravado (antes só gravava se achasse algo, por isso ficava recalculando à toa quando não havia nada ainda).
 - Recuperação: o recálculo diário (madrugada) já limpa isso sozinho; o dono também pode forçar com **Controle Soberano → Reconciliar índices agora** (`POST /api/system/reconcile`, no máx. 1×/10 min).
 - O diagnóstico usado para achar isso (`/api/diag/kv`) foi removido depois de confirmar a causa.
+
+## IA em cadeia: mais provedores
+Entraram na cadeia de reserva: **OpenAI**, **Mistral**, **Hugging Face** (com chave própria do usuário) e **Pollinations** (gratuito, sem nenhuma chave, serviço público). Nenhum deles tem permissão de escrita por padrão (só leitura/análise); o dono libera em Configurações se quiser.

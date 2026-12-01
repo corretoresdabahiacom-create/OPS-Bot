@@ -340,6 +340,7 @@ async function askChain(env: Env, fetcher: typeof fetch, llm: LlmConfig, sys: st
         await credGate(env, true); if (!env.AI) { attempts.push('workers-ai: não ligado neste Worker'); continue; }
         return { text: await askWorkersAi(env.AI, model, sys, msgs, 1500, usage), provider: p, attempts };
       }
+      if (p === 'pollinations') { await credGate(env, true); return { text: await askOpenAICompat('pollinations', '', model, sys, msgs, fetcher, 1500, usage), provider: p, attempts }; }
       let token: string;
       try { token = (await connToken(env, p, undefined, true)).token; } catch (e) { if (e instanceof HttpError && e.status === 409) { attempts.push(`${p}: não conectado`); continue; } throw e; } // 423 (bloqueado) sobe: nada de credencial fora de ACTIVE
       const text = p === 'anthropic' ? await askClaude(token, sys, msgs, fetcher, 1500, model, usage) : await askOpenAICompat(p, token, model, sys, msgs, fetcher, 1500, usage);
@@ -609,7 +610,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
 
     /* ── GitHub / Cloudflare: valida o token, cifra no cofre, guarda só metadados ── */
     if (pathname === '/api/connections' && m === 'GET') return json(await readAll<ProviderConnection>(env, 'meta:conn:'));
-    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|anthropic|gemini|groq|openrouter|deepseek)$/);
+    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface)$/);
     if (prov && m === 'POST') {
       const provider = prov[1] as ProviderConnection['provider'];
       const b = await body<{ label?: string; token?: string; repo?: string }>(req);
@@ -819,7 +820,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
     if (pathname === '/api/llm/status' && m === 'GET') { // quem está conectado, ordem da cadeia e quem respondeu por último (nenhuma chave sai daqui)
       const llm = await getLlm(env); const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');
       return json({ chain: llm.chain, writeProviders: llm.writeProviders, models: { ...DEFAULT_MODELS, anthropic: llm.model, ...llm.models },
-        providers: [...KEY_PROVIDERS, 'workers-ai'].map((p) => ({ id: p, connected: p === 'workers-ai' ? Boolean(env.AI) : conns.some((c) => c.provider === p), inChain: (llm.chain as string[]).includes(p), pausedUntil: cooldown.get(p) ?? 0 })),
+        providers: [...KEY_PROVIDERS, 'workers-ai', 'pollinations'].map((p) => ({ id: p, connected: p === 'workers-ai' ? Boolean(env.AI) : p === 'pollinations' ? true : conns.some((c) => c.provider === p), inChain: (llm.chain as string[]).includes(p), pausedUntil: cooldown.get(p) ?? 0 })),
         last: await getConfig(env, 'llmlast', null) });
     }
     if (pathname === '/api/policy' && m === 'GET') return json({ mode: await getConfig(env, 'mode', 'conservative'), rules: await getConfig<PolicyRule[]>(env, 'rules', []), disabledTools: await getConfig<string[]>(env, 'disabledTools', []), llm: await getLlm(env), models: (await import('@uob/security')).LLM_MODELS });

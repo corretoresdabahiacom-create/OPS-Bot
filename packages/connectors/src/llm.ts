@@ -40,20 +40,32 @@ export function extractJson(text: string): unknown {
 }
 
 /* ───────── Provedores reserva (queda em cadeia quando o Claude fica sem crédito/limite) ───────── */
-export type LlmProvider = 'anthropic' | 'gemini' | 'workers-ai' | 'groq' | 'openrouter' | 'deepseek';
-export const LLM_PROVIDERS: LlmProvider[] = ['anthropic', 'gemini', 'workers-ai', 'groq', 'openrouter', 'deepseek'];
-export const KEY_PROVIDERS = ['anthropic', 'gemini', 'groq', 'openrouter', 'deepseek'] as const;
+export type LlmProvider = 'anthropic' | 'gemini' | 'workers-ai' | 'groq' | 'openrouter' | 'deepseek' | 'openai' | 'mistral' | 'huggingface' | 'pollinations';
+export const LLM_PROVIDERS: LlmProvider[] = ['anthropic', 'gemini', 'workers-ai', 'groq', 'openrouter', 'deepseek', 'openai', 'mistral', 'huggingface', 'pollinations'];
+/** Sem chave: Workers AI usa o binding da própria conta Cloudflare; Pollinations é um serviço público gratuito. */
+export const NOKEY_PROVIDERS = ['workers-ai', 'pollinations'] as const;
+export const KEY_PROVIDERS = ['anthropic', 'gemini', 'groq', 'openrouter', 'deepseek', 'openai', 'mistral', 'huggingface'] as const;
+type CompatProvider = 'gemini' | 'groq' | 'openrouter' | 'deepseek' | 'openai' | 'mistral' | 'huggingface' | 'pollinations';
 /** Modelos padrão (editáveis pelo dono; se um id sumir, o provedor falha e a cadeia segue para o próximo). */
-export const DEFAULT_MODELS: Record<LlmProvider, string> = { anthropic: ANTHROPIC_MODEL, gemini: 'gemini-2.5-flash', 'workers-ai': '@cf/meta/llama-3.3-70b-instruct-fp8-fast', groq: 'llama-3.3-70b-versatile', openrouter: 'meta-llama/llama-3.3-70b-instruct:free', deepseek: 'deepseek-chat' };
-const KEY_RE: Record<Exclude<LlmProvider, 'anthropic' | 'workers-ai'>, RegExp> = { gemini: /^AIza[\w-]{30,60}$/, groq: /^gsk_[A-Za-z0-9]{30,80}$/, openrouter: /^sk-or-[\w-]{20,120}$/, deepseek: /^sk-[A-Za-z0-9]{24,80}$/ };
-export const isProviderKey = (p: string, t: string): boolean => p === 'anthropic' ? isAnthropicKey(t) : p in KEY_RE && KEY_RE[p as keyof typeof KEY_RE].test(t.trim());
-const OPENAI_BASE: Record<'gemini' | 'groq' | 'openrouter' | 'deepseek', string> = { gemini: 'https://generativelanguage.googleapis.com/v1beta/openai', groq: 'https://api.groq.com/openai/v1', openrouter: 'https://openrouter.ai/api/v1', deepseek: 'https://api.deepseek.com' };
+export const DEFAULT_MODELS: Record<LlmProvider, string> = {
+  anthropic: ANTHROPIC_MODEL, gemini: 'gemini-2.5-flash', 'workers-ai': '@cf/meta/llama-3.3-70b-instruct-fp8-fast', groq: 'llama-3.3-70b-versatile', openrouter: 'meta-llama/llama-3.3-70b-instruct:free', deepseek: 'deepseek-chat',
+  openai: 'gpt-4o-mini', mistral: 'mistral-small-latest', huggingface: 'meta-llama/Llama-3.3-70B-Instruct', pollinations: 'openai',
+};
+const KEY_RE: Record<(typeof KEY_PROVIDERS)[number], RegExp> = {
+  gemini: /^AIza[\w-]{30,60}$/, groq: /^gsk_[A-Za-z0-9]{30,80}$/, openrouter: /^sk-or-[\w-]{20,120}$/, deepseek: /^sk-[A-Za-z0-9]{24,80}$/,
+  anthropic: /^sk-ant-[A-Za-z0-9_-]{20,}$/, openai: /^sk-[A-Za-z0-9_-]{20,160}$/, mistral: /^[A-Za-z0-9]{28,64}$/, huggingface: /^hf_[A-Za-z0-9]{20,60}$/,
+};
+export const isProviderKey = (p: string, t: string): boolean => p in KEY_RE && KEY_RE[p as keyof typeof KEY_RE].test(t.trim());
+const OPENAI_BASE: Record<CompatProvider, string> = {
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/openai', groq: 'https://api.groq.com/openai/v1', openrouter: 'https://openrouter.ai/api/v1', deepseek: 'https://api.deepseek.com',
+  openai: 'https://api.openai.com/v1', mistral: 'https://api.mistral.ai/v1', huggingface: 'https://router.huggingface.co/v1', pollinations: 'https://text.pollinations.ai/openai',
+};
 
 /** Por que uma chamada falhou: decide se vale cair para o próximo provedor. */
 export class LlmError extends Error { constructor(public kind: 'no_credit' | 'auth' | 'rate' | 'server' | 'network' | 'other', message: string) { super(message); } }
 const kindOf = (status: number, why: string): LlmError['kind'] => status === 401 || status === 403 ? 'auth' : status === 402 || /credit|quota|billing|insufficient/i.test(why) ? 'no_credit' : status === 429 ? 'rate' : status >= 500 ? 'server' : 'other';
 
-export async function verifyProviderKey(p: 'gemini' | 'groq' | 'openrouter' | 'deepseek', key: string, f: F): Promise<{ ok: boolean; details: string[]; warnings: string[]; error?: string }> {
+export async function verifyProviderKey(p: CompatProvider, key: string, f: F): Promise<{ ok: boolean; details: string[]; warnings: string[]; error?: string }> {
   const url = p === 'openrouter' ? 'https://openrouter.ai/api/v1/auth/key' : `${OPENAI_BASE[p]}/models`;
   const r = await f(url, { headers: { authorization: `Bearer ${key}` } }).catch(() => null);
   if (!r) return { ok: false, details: [], warnings: [], error: `Não consegui falar com ${p}.` };
@@ -62,10 +74,10 @@ export async function verifyProviderKey(p: 'gemini' | 'groq' | 'openrouter' | 'd
   return { ok: true, details: [`Modelo padrão: ${DEFAULT_MODELS[p]}`], warnings: ['Camadas gratuitas podem usar suas mensagens para melhorar os modelos do provedor; segredos já são removidos antes do envio.'] };
 }
 
-/** Provedores no formato OpenAI (Gemini, Groq, OpenRouter, DeepSeek): texto in → texto out. */
-export async function askOpenAICompat(p: 'gemini' | 'groq' | 'openrouter' | 'deepseek', key: string, model: string, system: string, messages: ChatMsg[], f: F, maxTokens = 1500, usage?: { inTok: number; outTok: number }): Promise<string> {
+/** Provedores no formato OpenAI (Gemini, Groq, OpenRouter, DeepSeek, OpenAI, Mistral, HuggingFace, Pollinations): texto in → texto out. Chave vazia = sem cabeçalho de autorização (Pollinations). */
+export async function askOpenAICompat(p: CompatProvider, key: string, model: string, system: string, messages: ChatMsg[], f: F, maxTokens = 1500, usage?: { inTok: number; outTok: number }): Promise<string> {
   let r: Response;
-  try { r = await f(`${OPENAI_BASE[p]}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: Math.min(maxTokens, 4000), messages: [{ role: 'system', content: system }, ...messages] }), signal: AbortSignal.timeout(45_000) }); }
+  try { r = await f(`${OPENAI_BASE[p]}/chat/completions`, { method: 'POST', headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: Math.min(maxTokens, 4000), messages: [{ role: 'system', content: system }, ...messages] }), signal: AbortSignal.timeout(45_000) }); }
   catch { throw new LlmError('network', `${p}: sem resposta`); }
   if (!r.ok) { const raw = await r.text().catch(() => ''); let why = ''; try { const j = JSON.parse(raw) as { error?: { message?: string } | string }; why = typeof j.error === 'string' ? j.error : j.error?.message ?? ''; } catch { /* sem JSON */ } throw new LlmError(kindOf(r.status, why), `${p} respondeu ${r.status}${why ? `: ${redact(why).slice(0, 160)}` : ''}`); }
   const j = (await r.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };

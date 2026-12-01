@@ -3,8 +3,13 @@ import { api } from './api';
 import { Card } from './Admin';
 
 interface Status { chain: string[]; writeProviders: string[]; models: Record<string, string>; providers: { id: string; connected: boolean; inChain: boolean; pausedUntil: number }[]; last: { provider: string; at: number; attempts: string[] } | null }
-const LABEL: Record<string, string> = { anthropic: 'Claude (Anthropic)', gemini: 'Google Gemini', 'workers-ai': 'Cloudflare Workers AI', groq: 'Groq', openrouter: 'OpenRouter', deepseek: 'DeepSeek' };
-const HELP: Record<string, string> = { anthropic: 'console.anthropic.com → API Keys (começa com sk-ant-)', gemini: 'aistudio.google.com → Get API key (começa com AIza)', groq: 'console.groq.com → API Keys (começa com gsk_)', openrouter: 'openrouter.ai → Keys (começa com sk-or-)', deepseek: 'platform.deepseek.com → API keys (começa com sk-)', 'workers-ai': 'Sem chave: usa a cota gratuita da sua conta Cloudflare.' };
+const LABEL: Record<string, string> = { anthropic: 'Claude (Anthropic)', gemini: 'Google Gemini', 'workers-ai': 'Cloudflare Workers AI', groq: 'Groq', openrouter: 'OpenRouter', deepseek: 'DeepSeek', openai: 'OpenAI (ChatGPT)', mistral: 'Mistral', huggingface: 'Hugging Face', pollinations: 'Pollinations (gratuito)' };
+const HELP: Record<string, string> = {
+  anthropic: 'console.anthropic.com → API Keys (começa com sk-ant-)', gemini: 'aistudio.google.com → Get API key — tem nível gratuito (começa com AIza)', groq: 'console.groq.com → API Keys — gratuito (começa com gsk_)', openrouter: 'openrouter.ai → Keys — tem modelos gratuitos (começa com sk-or-)', deepseek: 'platform.deepseek.com → API keys (começa com sk-)',
+  'workers-ai': 'Sem chave: usa a cota gratuita diária da sua conta Cloudflare.', openai: 'platform.openai.com → API keys (pago; começa com sk-)', mistral: 'console.mistral.ai → API Keys — tem nível gratuito', huggingface: 'huggingface.co → Settings → Access Tokens — gratuito, mas lento/instável (começa com hf_)',
+  pollinations: 'Sem chave: serviço público gratuito (pollinations.ai). Pode ficar instável em horários de pico.',
+};
+const NOKEY = new Set(['workers-ai', 'pollinations']);
 const btn = 'px-2 py-1 rounded border font-mono text-[11px] hover:brightness-125';
 
 /** IA em cadeia: Claude primeiro; sem crédito/limite, cai para o próximo. Chaves vão direto ao cofre (cifradas) e nunca voltam. */
@@ -34,7 +39,7 @@ export function Providers() {
               </div>
             </div>
             <label className="flex items-center gap-2 mt-2 text-slate-400"><input type="checkbox" checked={s.writeProviders.includes(id)} onChange={(e) => void writes(id, e.target.checked)} /> pode propor ações de escrita (ainda exigem sua aprovação)</label>
-            {id !== 'workers-ai' && (
+            {!NOKEY.has(id) && (
               <div className="flex flex-wrap gap-2 mt-2">
                 <input type="password" autoComplete="off" placeholder={p.connected ? 'trocar chave…' : 'cole a chave aqui'} value={keys[id] ?? ''} onChange={(e) => setKeys({ ...keys, [id]: e.target.value })} className="flex-1 min-w-[200px]" />
                 <button disabled={busy || !(keys[id] ?? '').trim()} onClick={() => void act(async () => { await api(`/api/connections/${id}`, 'POST', { token: keys[id], label: LABEL[id] }); setKeys({ ...keys, [id]: '' }); }, 'Chave validada e guardada (cifrada).')} className={`${btn} border-neon/40 text-neon`}>Conectar</button>

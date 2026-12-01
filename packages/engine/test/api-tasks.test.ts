@@ -30,7 +30,7 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.includes('/rpc/sov_provision')) { if (!provisionAllowed) return new Response('{}', { status: 403 }); keyHash = JSON.parse(String(init!.body)).p_hash; return new Response('true'); }
     if (url.includes('/rpc/sov_rpc')) { const b = JSON.parse(String(init!.body)); if (pgDown) return new Response('{}', { status: 503 }); if (!keyHash || (await sha256(b.p_key)) !== keyHash) return new Response('{"message":"denied"}', { status: 400 }); return new Response(JSON.stringify(await rpc.call(b.p_op, b.p_args))); }
     if (url.includes('/rpc/audit_verify')) return new Response(JSON.stringify([{ ok: chainOk, total: 3, broken_seq: chainOk ? null : 2 }]));
-    if (/generativelanguage\.googleapis\.com|api\.groq\.com|openrouter\.ai|api\.deepseek\.com/.test(url) && method === 'GET') return new Response('{}');
+    if (/generativelanguage\.googleapis\.com|api\.groq\.com|openrouter\.ai|api\.deepseek\.com|api\.openai\.com|api\.mistral\.ai|router\.huggingface\.co/.test(url) && method === 'GET') return new Response('{}');
     if (url.endsWith('/chat/completions')) { const host = new URL(url).host; provCalls.push(host); const md = prov[host] ?? 'ok'; if (md === 'credit') return new Response(JSON.stringify({ error: { message: 'Insufficient Balance' } }), { status: 402 }); if (md === 'down') return new Response('{}', { status: 503 }); return new Response(JSON.stringify({ choices: [{ message: { content: llm.shift() ?? '{"reply":"ok via reserva","plan":null}' } }], usage: { prompt_tokens: 5, completion_tokens: 5 } })); }
     if (url.startsWith('https://api.anthropic.com/v1/messages') && claudeCredit) { provCalls.push('anthropic'); return new Response(JSON.stringify({ error: { message: 'Your credit balance is too low to access the Anthropic API.' } }), { status: 400 }); }
     if (url.startsWith('https://api.anthropic.com/v1/messages')) provCalls.push('anthropic');
@@ -849,6 +849,20 @@ describe('IA em cadeia (Claude → reservas)', () => {
     expect([...w.kv.store.values()].join('\n')).not.toContain(GEM); expect([...w.kv.store.values()].join('\n')).not.toContain(OR);
     const st = JSON.stringify(await (await w.get('/api/llm/status')).json()); expect(st).not.toContain(GEM); expect(st).toContain('"workers-ai"');
     expect(JSON.stringify(await (await w.get('/api/connections')).json())).not.toContain(GEM);
+  });
+  it('OpenAI, Mistral e Hugging Face entram na cadeia com chave própria', async () => {
+    const OAI = 'sk-' + 'e'.repeat(40), MIS = 'f'.repeat(32), HF = 'hf_' + 'g'.repeat(30);
+    const w = world(); await w.ready();
+    await connect(w, 'openai', OAI); await connect(w, 'mistral', MIS); await connect(w, 'huggingface', HF);
+    await w.post('/api/policy', { llm: { chain: ['openai', 'mistral', 'huggingface'] } });
+    w.prov['api.openai.com'] = 'credit'; w.prov['api.mistral.ai'] = 'down';
+    w.llm.push(JSON.stringify({ reply: 'ok', plan: null }));
+    await chat(w); expect(w.provCalls).toEqual(['api.openai.com', 'api.mistral.ai', 'router.huggingface.co']);
+  });
+  it('Pollinations entra na cadeia sem nenhuma chave', async () => {
+    const w = world(); await w.ready(); await w.post('/api/policy', { llm: { chain: ['pollinations'] } });
+    w.llm.push(JSON.stringify({ reply: 'ok via pollinations', plan: null }));
+    const r = (await (await chat(w)).json()) as { reply: string }; expect(r.reply.toLowerCase()).toContain('pollinations'); expect(w.provCalls).toEqual(['text.pollinations.ai']);
   });
 });
 
