@@ -1,7 +1,8 @@
 import { SovereignCore, MapStore, dispatch, type SovOp } from '../../../apps/api/src/sovereign';
 import { describe, expect, it } from 'vitest';
 import { handle, resume, type Env, type KV } from '../../../apps/api/src/index';
-import { seal } from '@uob/security';
+import { seal, sha256 } from '@uob/security';
+import { fakeRpc } from './helpers/fake-rpc';
 
 const memKV = (): KV & { store: Map<string, string> } => {
   const store = new Map<string, string>();
@@ -17,7 +18,8 @@ function world(opts: { legacy?: boolean } = {}) {
   const kv = memKV(); let tok = OWNER; const logouts: string[] = [];
   const env: Env = { SELF_REPO: 'dono/app', ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
   const core = new SovereignCore(new MapStore());
-  if (!opts.legacy) env.STATE = { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => new Response(JSON.stringify((await dispatch(core, (await r.json()) as SovOp)) ?? null)) }) };
+  let doDown = false, pgDown = false, keyHash = ''; let provisionAllowed = true; const rpc = fakeRpc();
+  if (!opts.legacy) env.STATE = { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => doDown ? new Response('x', { status: 500 }) : new Response(JSON.stringify((await dispatch(core, (await r.json()) as SovOp)) ?? null)) }) };
   const audits: string[] = []; const refs = new Set<string>(['refs/heads/main']); const calls: string[] = [];
   let lastJob = ''; let lastInputs: Record<string, string> = {}; let repoPrivate = true; let chainOk = true; let llmDown = false; const llm: string[] = []; const prompts: string[] = [];
   const f: typeof fetch = async (input, init) => {
@@ -25,6 +27,8 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.includes('/workflows/browser.yml/dispatches')) { lastInputs = JSON.parse(String(init!.body)).inputs; lastJob = lastInputs.job_id ?? ''; return new Response(null, { status: 204 }); }
     if (url.includes('/workflows/browser.yml/runs')) return new Response(JSON.stringify({ workflow_runs: lastJob ? [{ id: 1, status: 'in_progress', conclusion: null, html_url: 'u', display_title: `browser ${lastJob}` }] : [] }));
     if (url.startsWith('https://api.anthropic.com/v1/models')) return new Response('{}');
+    if (url.includes('/rpc/sov_provision')) { if (!provisionAllowed) return new Response('{}', { status: 403 }); keyHash = JSON.parse(String(init!.body)).p_hash; return new Response('true'); }
+    if (url.includes('/rpc/sov_rpc')) { const b = JSON.parse(String(init!.body)); if (pgDown) return new Response('{}', { status: 503 }); if (!keyHash || (await sha256(b.p_key)) !== keyHash) return new Response('{"message":"denied"}', { status: 400 }); return new Response(JSON.stringify(await rpc.call(b.p_op, b.p_args))); }
     if (url.includes('/rpc/audit_verify')) return new Response(JSON.stringify([{ ok: chainOk, total: 3, broken_seq: chainOk ? null : 2 }]));
     if (url.startsWith('https://api.anthropic.com/v1/messages') && llmDown) return new Response('{}', { status: 500 });
     if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
@@ -39,7 +43,7 @@ function world(opts: { legacy?: boolean } = {}) {
   };
   const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
   const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${tok}` } }), env, f);
-  return { inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
+  return { setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
     await kv.put('secret:conn:c1', await seal(GH_TOKEN, KEY, 'c1'));
     await kv.put('meta:conn:c1', JSON.stringify({ id: 'c1', provider: 'github', label: 'gh', status: 'active', details: [], warnings: [], lastCheckedAt: 1 }));
   } };
@@ -686,5 +690,71 @@ describe('Defesa em profundidade (mutantes sobreviventes)', () => {
     const r = await w.handleRaw(new Request('https://x/api/browser/session/upload', { method: 'POST', body: JSON.stringify({ code, state: { cookies: [{ name: 'a', value: 'GOOD', domain: '.github.com' }, { name: 'b', value: 'BAD', domain: 'evil.com' }], origins: [] } }) }));
     const id = ((await r.json()) as { id: string }).id; const { unseal } = await import('@uob/security');
     const plain = await unseal(w.kv.store.get(`secret:bsess:${id}`)!, KEY, `bsess:${id}`); expect(plain).toContain('GOOD'); expect(plain).not.toContain('BAD');
+  });
+});
+
+describe('ARMAZENAMENTO RESERVA (Supabase) do estado soberano', () => {
+  const st = async (w: ReturnType<typeof world>) => ((await (await w.get('/api/system/state')).json()) as { state: string }).state;
+  const prep = async (w: ReturnType<typeof world>) => { await w.ready(); expect((await w.post('/api/system/store/provision')).status).toBe(200); };
+  it('troca sem preparar o substituto NÃO altera nada (destino não responde)', async () => {
+    const w = world(); await w.ready();
+    expect((await w.post('/api/system/store/switch', { to: 'pg' })).status).toBe(503);
+    expect(w.kv.store.get('config:state_backend')).toBeUndefined(); expect(await st(w)).toBe('ACTIVE');
+  });
+  it('preparar + trocar: destino NUNCA nasce ACTIVE; DO fica intocado; auditado; reativar exige integridade', async () => {
+    const w = world(); await prep(w); const before = JSON.stringify(await w.core.read());
+    const r = (await (await w.post('/api/system/store/switch', { to: 'pg' })).json()) as { active: string; state: string; note: string };
+    expect(r.active).toBe('pg'); expect(r.state).toBe('PAUSED'); expect(await st(w)).toBe('PAUSED');
+    expect(JSON.stringify(await w.core.read())).toBe(before); // origem não foi modificada
+    expect(w.rpc.kv.get('rec')).toMatchObject({ state: 'PAUSED' });
+    expect(w.audits).toEqual(expect.arrayContaining(['system.store.provision', 'system.store.switch']));
+    expect((await w.post('/api/system/state', { state: 'ACTIVE' })).status).toBe(200); expect(await st(w)).toBe('ACTIVE'); // reativação normal no destino
+    expect(((await w.core.read())!).state).toBe('ACTIVE'); // DO continua como estava (não é mais usado)
+  });
+  it('estado mais severo da origem é preservado no destino (LOCKDOWN/DISABLED não viram PAUSED)', async () => {
+    const w = world(); await prep(w); await w.post('/api/system/state', { state: 'EMERGENCY_LOCKDOWN' }); w.relogin();
+    await w.post('/api/system/store/switch', { to: 'pg' }); expect(await st(w)).toBe('EMERGENCY_LOCKDOWN');
+  });
+  it('sessões já revogadas continuam revogadas depois da troca', async () => {
+    const w = world(); await prep(w); const old = w.token(); await w.post('/api/system/state', { state: 'DISABLED' });
+    w.relogin(); await w.post('/api/system/store/switch', { to: 'pg' });
+    const r = await w.handleRaw(new Request('https://x/api/system/state', { headers: { authorization: `Bearer ${old}` } })); expect(r.status).toBe(401);
+    expect(await st(w)).toBe('DISABLED');
+  });
+  it('DO fora do ar: bot fecha (LOCKDOWN), o dono ainda alcança a troca, e o destino nasce em LOCKDOWN (origem ilegível)', async () => {
+    const w = world(); await prep(w); w.setDoDown(true);
+    expect((await w.post('/api/tasks', plan)).status).toBe(423); // fail closed
+    expect((await w.get('/api/system/store')).status).toBe(200);
+    const r = (await (await w.post('/api/system/store/switch', { to: 'pg' })).json()) as { state: string }; expect(r.state).toBe('EMERGENCY_LOCKDOWN');
+    expect(w.rpc.kv.get('rec')).toMatchObject({ state: 'EMERGENCY_LOCKDOWN' });
+    expect((await w.post('/api/tasks', plan)).status).toBe(423); // continua fechado até o dono reativar
+  });
+  it('Supabase ativo e fora do ar ⇒ fecha; chave do cofre diferente ⇒ negado e fecha', async () => {
+    const w = world(); await prep(w); await w.post('/api/system/store/switch', { to: 'pg' }); await w.post('/api/system/state', { state: 'ACTIVE' });
+    expect((await w.post('/api/tasks', plan)).status).toBe(201);
+    w.setPgDown(true); expect((await w.post('/api/tasks', plan)).status).toBe(423); w.setPgDown(false);
+    expect((await w.post('/api/tasks', plan)).status).toBe(200);
+    w.env.VAULT_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7))); // chave derivada muda ⇒ banco nega
+    expect(await st(w).catch(() => 'erro')).not.toBe('ACTIVE');
+  });
+  it('validações: destino inválido, mesmo destino, sem login, provisão negada pelo banco', async () => {
+    const w = world(); await prep(w);
+    expect((await w.post('/api/system/store/switch', { to: 'x' })).status).toBe(400);
+    expect((await w.post('/api/system/store/switch', { to: 'do' })).status).toBe(409);
+    expect((await w.handleRaw(new Request('https://x/api/system/store/switch', { method: 'POST', body: JSON.stringify({ to: 'pg' }) }))).status).toBe(401);
+    expect((await w.handleRaw(new Request('https://x/api/system/store/provision', { method: 'POST' }))).status).toBe(401);
+    const w2 = world(); await w2.ready(); w2.denyProvision(); expect((await w2.post('/api/system/store/provision')).status).toBe(409);
+  });
+  it('segredos não vazam: resposta não traz a chave nem o hash; tokens do LEA não são copiados (PC precisa parear de novo)', async () => {
+    const w = world(); await w.ready(); const p = await pairDevice(w);
+    const prov = JSON.stringify(await (await w.post('/api/system/store/provision')).json()); const key = await (await import('@uob/security')).hmacHex(KEY, 'uob-sov-pg-v1');
+    expect(prov).not.toContain(key); expect(prov).not.toContain(await sha256(key));
+    await w.post('/api/system/store/switch', { to: 'pg' }); await w.post('/api/system/state', { state: 'ACTIVE' });
+    expect(JSON.stringify([...w.rpc.kv.entries()])).not.toContain(p.token); expect(JSON.stringify([...w.rpc.kv.entries()])).not.toContain(await sha256(p.token));
+    expect((await dev(w, p.token).poll()).status).toBe(401);
+  });
+  it('voltar para o Durable Object também nasce pausado e preserva a severidade', async () => {
+    const w = world(); await prep(w); await w.post('/api/system/store/switch', { to: 'pg' }); await w.post('/api/system/state', { state: 'DISABLED' }); w.relogin();
+    await w.post('/api/system/store/switch', { to: 'do' }); expect(await st(w)).toBe('DISABLED');
   });
 });

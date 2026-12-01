@@ -82,3 +82,12 @@ Ordem definida pelo dono em 2026-12-01:
 3. Vigia automático.
 4. Aprovação pelo celular.
 5. Criação automática de projeto Supabase.
+
+## Fase 13 — Item 1 implementado: substituto do Durable Object (Supabase)
+- Migration `0005_sov_store.sql`: schema privado `sov` (fora da API REST), RLS ligado SEM policies, nenhum privilégio para anon/authenticated; acesso só por `public.sov_rpc` (SECURITY DEFINER, `search_path=''`) que exige a chave de acesso (no banco fica só o SHA-256). `public.sov_provision` só aceita o proprietário autenticado com MFA (aal2).
+- Chave de acesso derivada do `VAULT_KEY` (HMAC); não há segredo novo a guardar nem a colar em chat; nada do cofre/API keys/tokens é copiado para o substituto.
+- Transação otimista serializável (geração global + commit atômico): CAS, tokens de uso único e ledger com a mesma garantia do Durable Object.
+- Troca MANUAL e auditada (`/api/system/store/switch`): o destino nunca nasce ACTIVE (piso PAUSED, ou o estado mais severo entre origem/destino; origem ilegível ⇒ LOCKDOWN); o piso de revogação de sessões é levado junto; tokens do LEA não são copiados (re-parear). Armazenamento ativo fora do ar ⇒ bot fecha (LOCKDOWN) mas o dono ainda alcança a troca.
+- Testes: 187 (inclui Postgres real: RLS, privilégios, chave errada/ausente, limites, 8 corridas simultâneas ⇒ 1 vencedor). 5 mutações da troca detectadas.
+- Aplicação: aba Conexões → Assistente do banco → migration 0005; depois Controle Soberano → Armazenamento → "Preparar substituto".
+- Limite honesto: a revisão de advisors/RLS no projeto Supabase REAL não foi possível daqui (a conexão MCP desta sessão só enxerga o projeto ClinicFlow, que não foi tocado). A revisão foi feita no Postgres local com as mesmas migrations; rode o Security Advisor no painel do Supabase após aplicar a 0005.

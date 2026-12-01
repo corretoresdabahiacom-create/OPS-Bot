@@ -2,7 +2,7 @@ import type { SystemState, AutonomyMode, Operation, PolicyRule, ProjectBinding, 
 import { DEFAULT_LLM, evaluate, hmacHex, redact, safeEqual, seal, sha256, transitionState, unseal, validateCommand, validateLlm, validateRules, type LlmConfig } from '@uob/security';
 import { LEA_POLICY_JSON, LEA_POLICY_SHA, LEA_SCRIPT, LEA_SCRIPT_SHA } from './lea-files';
 import { rootOk, validateLeaJob, type LeaJob } from '@uob/security';
-import { KvStore, SEVERITY, SovereignCore, SovereignDO, dispatch, type LeaDeviceRec, type LeaJobRec, type SovOp, type SovRecord } from './sovereign';
+import { KvStore, PgStore, SEVERITY, SovereignCore, SovereignDO, type PgCall, dispatch, type LeaDeviceRec, type LeaJobRec, type SovOp, type SovRecord } from './sovereign';
 export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
@@ -49,7 +49,8 @@ async function requireOwner(req: Request, env: Env, fetcher: typeof fetch): Prom
   if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) throw new HttpError(503, 'API sem SUPABASE_URL/SUPABASE_PUBLISHABLE_KEY.');
   const tok = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
   if (!tok) throw new HttpError(401, 'Faça login no painel.');
-  const rb = Math.max((await readSov(env)).revokedBefore, lockSeconds(env));
+  let rbSov = 0; try { rbSov = (await readSov(env)).revokedBefore; } catch { rbSov = Number(await env.VAULT.get('config:revokedBefore').catch(() => null) ?? 0) || 0; } // armazenamento fora do ar: usa o espelho do piso de revogação, para o dono ainda alcançar a troca
+  const rb = Math.max(rbSov, lockSeconds(env));
   if (Number(jwtPayload(tok).iat ?? 0) < rb) throw new HttpError(401, 'Sessões revogadas pelo kill switch: entre novamente.');
   const h = { authorization: `Bearer ${tok}`, apikey: env.SUPABASE_PUBLISHABLE_KEY };
   const u = await fetcher(`${env.SUPABASE_URL}/auth/v1/user`, { headers: h }); // valida assinatura e expiração
@@ -134,12 +135,29 @@ const taskKey = (id: string) => `task:${id}`;
 const getConfig = async <T>(env: Env, k: string, d: T): Promise<T> => { const r = await env.VAULT.get(`config:${k}`); return r ? (JSON.parse(r) as T) : d; };
 const STATES: SystemState[] = ['ACTIVE', 'PAUSED', 'DISABLED', 'EMERGENCY_LOCKDOWN'];
 /* ── Estado soberano: Durable Object (atômico); sem o binding, KV legado (avisado no painel) ── */
-const sovCall = async (env: Env, o: SovOp): Promise<unknown> => {
+const fetchers = new WeakMap<Env, typeof fetch>(); // fetcher injetado (testes) disponível para o estado soberano
+type Backend = 'do' | 'pg';
+/** Qual armazenamento está ATIVO é decidido só pelo dono (troca manual e auditada); valor inválido ⇒ falha fechada. */
+async function backendOf(env: Env): Promise<Backend> {
+  const raw = await env.VAULT.get('config:state_backend'); if (raw === null) return 'do';
+  const v = JSON.parse(raw) as string; if (v !== 'do' && v !== 'pg') throw new Error('armazenamento soberano inválido'); return v;
+}
+/** Chave de acesso do armazenamento reserva: derivada do VAULT_KEY (nada novo para guardar nem colar); só o SHA-256 dela fica no banco. */
+const pgKey = async (env: Env) => hmacHex(requireVault(env), 'uob-sov-pg-v1');
+const pgCallFor = (env: Env): PgCall => async (op, args) => {
+  if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) throw new Error('armazenamento reserva sem SUPABASE_URL/chave pública');
+  const r = await (fetchers.get(env) ?? fetch)(`${env.SUPABASE_URL}/rest/v1/rpc/sov_rpc`, { method: 'POST', headers: { apikey: env.SUPABASE_PUBLISHABLE_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ p_key: await pgKey(env), p_op: op, p_args: args }), signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(`armazenamento reserva indisponível (${r.status})`);
+  return (await r.json()) as Record<string, unknown>;
+};
+const runOn = async (env: Env, which: Backend, o: SovOp): Promise<unknown> => {
+  if (which === 'pg') return dispatch(new SovereignCore(new PgStore(pgCallFor(env))), o);
   if (!env.STATE) return dispatch(new SovereignCore(new KvStore(env.VAULT)), o);
   const r = await env.STATE.get(env.STATE.idFromName('sovereign')).fetch(new Request('https://do/op', { method: 'POST', body: JSON.stringify(o) }));
   if (!r.ok) throw new Error(`estado soberano indisponível (${r.status})`);
   return r.json();
 };
+const sovCall = async (env: Env, o: SovOp): Promise<unknown> => runOn(env, await backendOf(env), o);
 async function readSov(env: Env): Promise<SovRecord> {
   const rec = (await sovCall(env, { op: 'read' })) as SovRecord | null;
   if (rec) return rec;
@@ -317,6 +335,7 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
 }
 
 export async function handle(req: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
+  fetchers.set(env, fetcher);
   const { pathname } = new URL(req.url);
   const m = req.method;
   let ctx: Ctx | null = null;
@@ -583,6 +602,7 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
         }
         const res = (await sovCall(env, { op: 'cas', expect: rec.version, to: r.state, actor: 'owner', extra: { from: cur, ...(integ ? { integrity: true } : {}) } })) as { ok: boolean; rec: SovRecord };
         if (!res.ok) throw new HttpError(409, `O estado mudou enquanto você decidia (agora ${res.rec.state}, v${res.rec.version}). Releia e tente de novo.`);
+        if (SEVERITY[r.state] >= SEVERITY.DISABLED) await env.VAULT.put('config:revokedBefore', String(res.rec.revokedBefore));
         await env.VAULT.put('config:statemeta', JSON.stringify({ from: cur, to: r.state, at: Date.now(), version: res.rec.version }));
         await aud('system.state', `${cur} → ${r.state}`);
         if (SEVERITY[r.state] >= SEVERITY.DISABLED) { // revogação de sessões: no Worker (todas as sessões anteriores) e no Supabase Auth (refresh tokens)
@@ -593,6 +613,36 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
         try { await fetcher(`${env.SUPABASE_URL}/rest/v1/system_state?org_id=eq.${ctx!.orgId}`, { method: 'PATCH', headers: { authorization: `Bearer ${ctx!.token}`, apikey: env.SUPABASE_PUBLISHABLE_KEY!, 'content-type': 'application/json' }, body: JSON.stringify({ state: r.state }) }); } catch { /* espelho no banco é best-effort */ }
       }
       return json({ state: await getState(env), mode: await getConfig(env, 'mode', 'conservative'), ...(integ ? { integrity: integ } : {}), ...(revoked ? { revoked } : {}) });
+    }
+    if (pathname === '/api/system/store' && m === 'GET') { // saúde dos dois armazenamentos do estado soberano
+      const probe = async (w: Backend) => { try { await runOn(env, w, { op: 'read' }); return true; } catch { return false; } };
+      let active: Backend | 'invalido' = 'invalido'; try { active = await backendOf(env); } catch { /* inválido */ }
+      return json({ active, durableObject: { bound: Boolean(env.STATE), ok: await probe('do') }, supabase: { ok: await probe('pg') } });
+    }
+    if (pathname === '/api/system/store/provision' && m === 'POST') { // dono (MFA) registra no banco só o SHA-256 da chave de acesso do substituto
+      const h = await sha256(await pgKey(env));
+      const r = await fetcher(`${env.SUPABASE_URL}/rest/v1/rpc/sov_provision`, { method: 'POST', headers: { authorization: `Bearer ${ctx!.token}`, apikey: env.SUPABASE_PUBLISHABLE_KEY!, 'content-type': 'application/json' }, body: JSON.stringify({ p_hash: h }) });
+      if (!r.ok) { await aud('system.store.provision', `falhou ${r.status}`, 'error'); throw new HttpError(409, 'Não consegui preparar o substituto. Aplique a migration 0005 (aba Conexões → Assistente do banco) e tente de novo.'); }
+      await aud('system.store.provision', 'chave do substituto registrada (hash)');
+      let ok = false; try { await runOn(env, 'pg', { op: 'read' }); ok = true; } catch { ok = false; }
+      return json({ ok, ready: ok });
+    }
+    if (pathname === '/api/system/store/switch' && m === 'POST') { // troca MANUAL; o destino nunca nasce ACTIVE
+      const b = await body<{ to?: string }>(req); if (b.to !== 'do' && b.to !== 'pg') throw new HttpError(400, 'Destino inválido.');
+      const to: Backend = b.to; let from: Backend; try { from = await backendOf(env); } catch { from = to === 'do' ? 'pg' : 'do'; }
+      if (from === to) throw new HttpError(409, 'Esse já é o armazenamento ativo.');
+      if (to === 'do' && !env.STATE) throw new HttpError(409, 'Durable Object não está ligado neste Worker.');
+      let src: SovRecord | null = null; try { src = (await runOn(env, from, { op: 'read' })) as SovRecord | null; } catch { src = null; }
+      let tgt: SovRecord | null; try { tgt = (await runOn(env, to, { op: 'read' })) as SovRecord | null; } catch { throw new HttpError(503, 'O destino não responde; nada foi alterado.'); }
+      const floor: SystemState = src ? (SEVERITY[src.state] > SEVERITY.PAUSED ? src.state : 'PAUSED') : 'EMERGENCY_LOCKDOWN'; // origem ilegível ⇒ máximo
+      if (!tgt) await runOn(env, to, { op: 'init', state: floor });
+      await runOn(env, to, { op: 'restrict', to: floor, actor: 'owner', extra: { reason: 'troca de armazenamento', from } });
+      const rb = Math.max(src?.revokedBefore ?? 0, Number(await env.VAULT.get('config:revokedBefore') ?? 0) || 0, tgt?.revokedBefore ?? 0);
+      if (rb) await runOn(env, to, { op: 'revoke.floor', before: rb, actor: 'owner' }); // sessões já revogadas continuam revogadas
+      await runOn(env, to, { op: 'append', type: 'store.switch', actor: 'owner', data: { from, to, sourceState: src?.state ?? null, sourceReadable: Boolean(src) } });
+      await env.VAULT.put('config:state_backend', JSON.stringify(to));
+      await aud('system.store.switch', `${from} → ${to} (origem ${src ? 'lida' : 'ILEGÍVEL ⇒ LOCKDOWN'})`);
+      return json({ active: to, state: await getState(env), note: 'O sistema ficou pelo menos PAUSADO. Reative em Controle Soberano depois de conferir. PCs (LEA) precisam ser pareados de novo e códigos de uso único pendentes somem: tokens não são copiados entre armazenamentos.' });
     }
     if (pathname === '/api/lea/devices' && m === 'GET') {
       const devs = await lea<LeaDeviceRec[]>(env, 'devices');

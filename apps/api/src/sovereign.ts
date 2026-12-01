@@ -66,6 +66,14 @@ export class SovereignCore {
       return this.write(s, cur, to, actor, extra);
     });
   }
+  /** Só sobe o piso de revogação de sessões (usado ao trocar de armazenamento, para sessões já revogadas não voltarem a valer). */
+  async revokeFloor(before: number, actor: string): Promise<SovRecord> {
+    return this.store.transaction(async (s) => {
+      const cur = await s.get<SovRecord>('rec'); if (!cur) throw new Error('estado não inicializado');
+      if (!(before > cur.revokedBefore)) return cur;
+      const rec: SovRecord = { ...cur, revokedBefore: before, version: cur.version + 1 }; await s.put('rec', rec); await this.appendIn(s, 'revoke.floor', actor, { before, version: rec.version }); return rec;
+    });
+  }
   private async write(s: Store, cur: SovRecord, to: SystemState, actor: string, extra: Record<string, unknown>): Promise<SovRecord> {
     const now = this.now();
     const rec: SovRecord = { state: to, version: cur.version + 1, since: now, by: actor, revokedBefore: SEVERITY[to] >= SEVERITY.DISABLED ? Math.floor(now / 1000) + 1 : cur.revokedBefore };
@@ -114,14 +122,14 @@ export class SovereignDO {
 export type SovOp =
   | { op: 'read' } | { op: 'init'; state: SystemState } | { op: 'cas'; expect: number; to: SystemState; actor: string; extra?: Record<string, unknown> }
   | { op: 'restrict'; to: SystemState; actor: string; extra?: Record<string, unknown> } | { op: 'append'; type: string; actor: string; data: Record<string, unknown> }
-  | { op: 'ledger'; from: number; limit?: number }
+  | { op: 'ledger'; from: number; limit?: number } | { op: 'revoke.floor'; before: number; actor: string }
   | { op: 'once.put'; k: string; v: unknown; exp: number } | { op: 'once.take'; k: string; now: number } | { op: 'once.peek'; k: string; now: number }
   | { op: 'lea'; fn: keyof LeaRegistry; args: unknown[] };
 export async function dispatch(core: SovereignCore, o: SovOp): Promise<unknown> {
   switch (o.op) {
     case 'read': return core.read(); case 'init': return core.init(o.state);
     case 'cas': return core.cas(o.expect, o.to, o.actor, o.extra); case 'restrict': return core.restrict(o.to, o.actor, o.extra);
-    case 'append': return core.append(o.type, o.actor, o.data); case 'ledger': return core.ledger(o.from, o.limit);
+    case 'revoke.floor': return core.revokeFloor(o.before, o.actor); case 'append': return core.append(o.type, o.actor, o.data); case 'ledger': return core.ledger(o.from, o.limit);
     case 'once.put': await core.store.put(`O:${o.k}`, { v: o.v, exp: o.exp }); return true;
     case 'once.take': return core.store.transaction(async (s) => { const r = await s.get<{ v: unknown; exp: number }>(`O:${o.k}`); if (!r) return null; await s.del(`O:${o.k}`); return r.exp >= o.now ? r.v : null; });
     case 'once.peek': { const r = await core.store.get<{ v: unknown; exp: number }>(`O:${o.k}`); return r && r.exp >= o.now ? r.v : null; }
@@ -160,4 +168,44 @@ export class LeaRegistry {
     return this.store.transaction(async (s) => { const r = await s.get<LeaJobRec>(`LJ:${id}`); if (!r || r.device !== device || r.status !== 'running') return false; await s.put(`LJ:${id}`, { ...r, ...patch, status: patch.exit === 0 ? 'done' : 'failed', finishedAt: now }); return true; });
   }
   async job(id: string): Promise<LeaJobRec | null> { return (await this.store.get<LeaJobRec>(`LJ:${id}`)) ?? null; }
+}
+
+/* ───────── Armazenamento reserva: Postgres (Supabase) com transação otimista ─────────
+   Cada commit só vale se a "geração" global não mudou desde a primeira leitura (serializável).
+   `call` fala com public.sov_rpc; quem o fornece injeta a chave de acesso (nunca passa por aqui). */
+export type PgCall = (op: 'ping' | 'get' | 'list' | 'commit', args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+class Retry extends Error {}
+export class PgStore implements Store {
+  constructor(private call: PgCall, private maxTries = 8) {}
+  async get<T>(k: string): Promise<T | undefined> { const r = await this.call('get', { k }); return r.v == null ? undefined : (r.v as T); }
+  async list<T>(prefix: string): Promise<T[]> { const r = await this.call('list', { prefix }); return ((r.rows as { k: string; v: T }[]) ?? []).map((x) => x.v); }
+  async put(k: string, v: unknown): Promise<void> { await this.transaction(async (s) => s.put(k, v)); }
+  async del(k: string): Promise<void> { await this.transaction(async (s) => s.del(k)); }
+  async transaction<R>(fn: (s: Store) => Promise<R>): Promise<R> {
+    for (let i = 0; i < this.maxTries; i++) {
+      let gen: number | null = null; const w = new Map<string, { del: boolean; v?: unknown }>();
+      const seen = (r: Record<string, unknown>) => { const g = Number(r.gen); if (gen === null) gen = g; else if (gen !== g) throw new Retry(); };
+      const tx: Store = {
+        get: async <T,>(k: string) => { if (w.has(k)) { const x = w.get(k)!; return x.del ? undefined : (structuredClone(x.v) as T); } const r = await this.call('get', { k }); seen(r); return r.v == null ? undefined : (r.v as T); },
+        list: async <T,>(prefix: string) => {
+          const r = await this.call('list', { prefix }); seen(r);
+          const m = new Map<string, T>(((r.rows as { k: string; v: T }[]) ?? []).map((x) => [x.k, x.v]));
+          for (const [k, x] of w) if (k.startsWith(prefix)) { if (x.del) m.delete(k); else m.set(k, structuredClone(x.v) as T); }
+          return [...m.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, v]) => v);
+        },
+        put: async (k, v) => { w.set(k, { del: false, v: structuredClone(v) }); },
+        del: async (k) => { w.set(k, { del: true }); },
+        transaction: (f) => f(tx),
+      };
+      try {
+        const out = await fn(tx);
+        if (!w.size) return out;
+        if (gen === null) gen = Number((await this.call('ping', {})).gen);
+        const r = await this.call('commit', { gen, writes: [...w.entries()].map(([k, x]) => (x.del ? { k, del: true } : { k, v: x.v })) });
+        if (r.ok === true) return out;
+      } catch (e) { if (!(e instanceof Retry)) throw e; }
+      await new Promise((res) => setTimeout(res, 15 + Math.random() * 60 * (i + 1)));
+    }
+    throw new Error('conflito de transação persistente no armazenamento reserva');
+  }
 }

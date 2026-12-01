@@ -25,7 +25,7 @@ describe.skipIf(!PG)('migrator em Postgres real', () => {
     const exec = mkExec(fresh('uob_t1'));
     expect((await migrationStatus(exec, MIGRATIONS)).every((s) => s.state === 'pending')).toBe(true);
     const r1 = await apply(exec, MIGRATIONS);
-    expect(r1.done.map((d) => d.action)).toEqual(['applied', 'applied', 'applied', 'applied']);
+    expect(r1.done.map((d) => d.action)).toEqual(['applied', 'applied', 'applied', 'applied', 'applied']);
     const r2 = await apply(exec, MIGRATIONS);
     expect(r2.done).toEqual([]);
     expect(r2.status.every((s) => s.state === 'applied')).toBe(true);
@@ -34,9 +34,9 @@ describe.skipIf(!PG)('migrator em Postgres real', () => {
     const db = fresh('uob_t2');
     for (const m of MIGRATIONS.slice(0, 2)) psql(db, m.sql);
     const exec = mkExec(db);
-    expect((await migrationStatus(exec, MIGRATIONS)).map((s) => s.state)).toEqual(['adopted', 'adopted', 'pending', 'pending']);
+    expect((await migrationStatus(exec, MIGRATIONS)).map((s) => s.state)).toEqual(['adopted', 'adopted', 'pending', 'pending', 'pending']);
     const r = await apply(exec, MIGRATIONS);
-    expect(r.done.map((d) => d.action)).toEqual(['adopted', 'adopted', 'applied', 'applied']);
+    expect(r.done.map((d) => d.action)).toEqual(['adopted', 'adopted', 'applied', 'applied', 'applied']);
   });
   it('detecta divergência e recusa aplicar', async () => {
     const db = fresh('uob_t3'); const exec = mkExec(db);

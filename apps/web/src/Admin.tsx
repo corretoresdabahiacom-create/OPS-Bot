@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { ProviderConnection } from '@uob/contracts';
+import { StorePanel } from './Store';
 import { api } from './api';
 
 export function Card({ title, children, className = '' }: { title?: string; children: ReactNode; className?: string }) {
@@ -146,6 +147,7 @@ export function Sovereign({ onChanged }: { onChanged: (s: string) => void }) {
             <li>Auditor independente: {!sv.auditorConfigured ? <span className="text-warn">não configurado</span> : sv.auditor ? <span className="text-acid">último contato {new Date(sv.auditor.at).toLocaleString('pt-BR')} (evento #{sv.auditor.headSeq})</span> : <span className="text-warn">sem contato ainda</span>}</li>
           </ul>) : <p className="text-slate-500 font-mono text-xs">Indisponível.</p>; })()}
       </Card>
+      <Card title="ARMAZENAMENTO" className="lg:col-span-1"><StorePanel /></Card>
       <Card title="GARANTIAS">
         <ul className="font-mono text-xs text-slate-400 space-y-2 list-disc pl-4">
           <li>Só o proprietário com MFA altera o estado; agentes, o orquestrador e a IA não têm ferramenta para isso.</li>
