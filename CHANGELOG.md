@@ -1,0 +1,20 @@
+# Changelog
+
+Datas no formato AAAA-MM-DD. Detalhes em `git log`.
+
+## 2026-12-01
+- Fases 6–9: agentes especialistas, Auditor independente, limite de 8 tarefas vivas, painel "Agentes especialistas".
+- Canal para agentes (só propõe; dono aceita) com tokens de hash único.
+- Mídia: Pollinations passa a usar a API nova com chave própria; Hugging Face e Segmind.
+- IA em cadeia: Claude, Gemini, Workers AI, Groq, OpenRouter, DeepSeek, OpenAI, Mistral.
+- Cota do KV: índices em vez de `list()`, reconciliação diária.
+- Vigia automático; aviso push sem dados; criação de projeto Supabase com confirmação e limite.
+- Fase 13: cópia reserva do estado soberano no Supabase (`sov`, migration 0005).
+- Fase 12: estado atômico (Durable Object), revogação de sessões, break-glass, auditor independente, LEA para Windows (`lea.ps1`, selftest com 75 casos).
+- Fase 11: auditoria final e relatório.
+
+## 2026-11-30
+- Fases 6–10: motor de execução, runners efêmeros, navegador Playwright, dashboard e Controle Soberano.
+- Auditoria persistente encadeada (migration 0004).
+- Várias contas GitHub/Cloudflare/Supabase.
+- Deploy via GitHub Actions para Cloudflare Workers.

@@ -1,0 +1,31 @@
+# API
+
+Base: `https://ops-bot.corretoresdabahia-com.workers.dev`. JSON. Erros: `{ "error": "mensagem" }`.
+
+## Autenticação
+- **Dono**: sessão do Supabase Auth com MFA (aal2). Exigida em tudo que não está em "Públicas" ou "Dispositivos/agentes".
+- **Agente**: token `uobp_<id>.<segredo>`, só em `POST /api/agent/propose`.
+- **LEA**: token do dispositivo pareado.
+- Estado `PAUSED` responde 423; `DISABLED`/`LOCKDOWN` invalidam sessões e tokens anteriores (401).
+
+## Públicas
+`GET /health` · `POST /api/policy/evaluate` · `POST /api/lea/validate` · `GET /api/lea/script` · `GET /api/lea/policy` · `/api/auditor/witness`, `/api/auditor/lock` (chave própria).
+
+## Dispositivos e agentes
+`POST /api/lea/pair/complete` · `GET /api/lea/poll` · `POST /api/lea/result` · `GET /api/browser/session/fetch` (ticket de uso único) · `POST /api/browser/session/upload` · `POST /api/agent/propose` (só propõe; limite de 30/dia).
+
+## Dono
+| Área | Rotas |
+|---|---|
+| Painel | `GET /api/overview`, `/api/system/state` (GET/POST), `/api/system/store*`, `POST /api/system/reconcile`, `GET /api/watchdog`, `GET /api/agents` |
+| Conexões | `GET /api/connections`, `POST/DELETE /api/connections/:provider[/:id]` (github, cloudflare, anthropic, gemini, groq, openrouter, deepseek, openai, mistral, huggingface, segmind, pollinations) |
+| Supabase | `GET/POST /api/supabase/accounts`, `/api/supabase/accounts/:id[/projects\|refresh\|migrations]`, `GET /api/supabase/suggest`, `POST /api/supabase/projects`, `GET/POST /api/bindings` |
+| Chat e tarefas | `POST /api/chat`, `GET/POST /api/tasks`, `GET /api/tasks/:id` e ações (aprovar, rejeitar, cancelar, retomar, `accept`), `GET /api/tools`, `GET /api/evidence/:key` |
+| Política | `GET/POST /api/policy` |
+| LEA e navegador | `POST /api/lea/pair`, `GET /api/lea/devices`, `DELETE /api/lea/devices/:id`, `POST /api/browser/grants`, `GET/DELETE /api/browser/sessions[/:id]` |
+| Agentes | `GET/POST /api/agent/tokens`, `DELETE /api/agent/tokens/:id` |
+| Publicação | `POST /api/publish/start`, `/api/publish/finish`, `GET /api/publish/status` |
+| IA e mídia | `GET /api/llm/status`, `GET /api/media/status`, `POST /api/media/image`, `/api/media/video` |
+| Push | `GET /api/push/key`, `POST/DELETE /api/push/subscribe` |
+
+Lista autoritativa: `apps/api/src/index.ts`. Cobertura de teste: `packages/engine/test/api-tasks.test.ts`.
