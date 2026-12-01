@@ -12,7 +12,7 @@ Conexões multi-conta (GitHub/Supabase/Cloudflare/Claude) · chat que gera plano
 GitHub (REST), Supabase (Management API + RPC), Cloudflare (Workers), Anthropic (claude-sonnet-5-5, haiku/opus selecionáveis).
 
 ## Testes
-205 testes passando (+15 de Postgres real condicionais) (engine, API, soberania, segurança, Postgres real para migrator e auditoria). `tsc` estrito limpo. `npm audit` (produção): 0 vulnerabilidades. Testes de soberania validados por mutação. Runner e navegador verificados de verdade no GitHub Actions.
+217 testes passando (+15 de Postgres real condicionais) (engine, API, soberania, segurança, Postgres real para migrator e auditoria). `tsc` estrito limpo. `npm audit` (produção): 0 vulnerabilidades. Testes de soberania validados por mutação. Runner e navegador verificados de verdade no GitHub Actions.
 
 ## Segurança
 Constituição embutida com hash verificado; fail-closed; MFA para ações do dono; segredos nunca no chat/log (redação inclui sbp_/sb_secret); anexos e páginas tratados como dado; allowlist de domínios no navegador; proteção contra autoaperfeiçoamento perigoso.
@@ -23,6 +23,14 @@ Push em `main` → Cloudflare. Sem migrations destrutivas nesta fase. Rollback: 
 ## Custos
 Cloudflare Workers/KV no plano gratuito para o uso atual; Actions gratuito em repositório público/limites do plano; Claude cobra por token (tetos diário/mensal configuráveis em Configurações). Requer crédito na conta Anthropic.
 
+## Auditoria final (01/12/2026)
+- Testes: 217 passando, 15 de Postgres real pulados sem `UOB_TEST_PG`. `tsc` e build limpos.
+- `npm audit` (produção): 0 vulnerabilidades.
+- Varredura de segredos no repositório e no histórico (sk_, sb_secret_, sbp_, ghp_, github_pat_, AIza, sk-ant-): nada encontrado. O único valor de chave versionado é a chave *publishable* do Supabase, pública por desenho.
+- Hash da Constituição confere com `docs/CONSTITUTION.sha256`.
+- `lea.ps1 selftest` no Windows do dono: 75 casos idênticos ao TypeScript.
+- Agentes, Auditor e limite de admissão (8 tarefas vivas) no ar; propostas de agentes só rodam após aceite do dono.
+- Não verificado nesta auditoria: migration 0005 e Security Advisor do Supabase (acesso do assistente negado), Pollinations conectado, deploy Git duplicado desligado — confirmados só pela palavra do dono.
+
 ## Limitações e pendências
-Ver docs/CONFORMANCE_MATRIX.md. LEA, revogação de sessões, break-glass e estado atômico já existem (Fase 12); `lea.ps1` ainda sem prova no Windows; faltam agentes especialistas, geração de projetos e Cloudflare completo. Pendências do dono: crédito Anthropic, rotacionar `sb_secret_…` exposto, desconectar deploy Git duplicado do Cloudflare, trocar token clássico por fine-grained.
-Próximos: aprovação pelo celular, vigia automático, criação automática de projeto Supabase. ClinicFlow não foi tocado.
+Ver docs/CONFORMANCE_MATRIX.md e docs/IMPLEMENTATION_STATUS.md. Faltam: geração de projetos a partir de linguagem natural, GitHub App/OAuth, conector Cloudflare completo, fixar o id do KV no `wrangler.toml`, e os documentos DATA_MODEL, EXECUTION_ENGINE, API, CHANGELOG. Pendências do dono: revogar chave DeepSeek exposta, reconectar OpenRouter/Groq/Gemini/DeepSeek, teste ponta a ponta do canal de agentes, crédito Anthropic opcional, trocar token clássico por fine-grained. ClinicFlow não foi tocado.
