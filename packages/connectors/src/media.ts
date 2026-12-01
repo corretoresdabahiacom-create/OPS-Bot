@@ -6,7 +6,7 @@ export type MediaProvider = 'pollinations' | 'huggingface' | 'segmind';
 export const MEDIA_IMAGE_PROVIDERS: MediaProvider[] = ['pollinations', 'huggingface', 'segmind'];
 export const MEDIA_VIDEO_PROVIDERS: MediaProvider[] = ['huggingface', 'segmind'];
 export const DEFAULT_MEDIA_MODELS = {
-  image: { pollinations: 'flux', huggingface: 'black-forest-labs/FLUX.1-schnell', segmind: 'sdxl1.0-txt2img' },
+  image: { pollinations: 'turbo', huggingface: 'black-forest-labs/FLUX.1-schnell', segmind: 'sdxl1.0-txt2img' },
   video: { huggingface: 'Wan-AI/Wan2.1-T2V-1.3B', segmind: 'seedance-v1-lite-text-to-video' },
 } as const;
 export const SEGMIND_RE = /^SG_[A-Za-z0-9]{20,60}$/i;
@@ -20,6 +20,8 @@ export async function pollinationsImage(prompt: string, f: F, opts: { width?: nu
   const w = Math.min(Math.max(opts.width ?? 1024, 256), 1536), h = Math.min(Math.max(opts.height ?? 1024, 256), 1536);
   const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&nologo=true&model=${encodeURIComponent(opts.model ?? DEFAULT_MEDIA_MODELS.image.pollinations)}&seed=${Math.floor(Math.random() * 1e9)}`;
   let r: Response; try { r = await f(url, { signal: AbortSignal.timeout(60_000) }); } catch { throw new MediaError('Pollinations: sem resposta (tente de novo).'); }
+  if (r.status === 402) throw new MediaError(`Pollinations: o modelo "${opts.model ?? DEFAULT_MEDIA_MODELS.image.pollinations}" agora exige conta/pagamento — tente outro modelo gratuito ou use Hugging Face/Segmind.`);
+  if (r.status === 429) throw new MediaError('Pollinations: limite de pedidos por minuto atingido — tente de novo em instantes.');
   if (!r.ok) throw new MediaError(`Pollinations respondeu ${r.status}.`);
   return await r.arrayBuffer();
 }
