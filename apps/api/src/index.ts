@@ -10,6 +10,7 @@ import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, type Ports } from './tools';
 import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
+import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifySegmind, type MediaProvider } from '@uob/connectors';
 
 export interface KV {
   get(key: string): Promise<string | null>;
@@ -507,7 +508,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
-    if (/^\/api\/(llm|watchdog|push|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (/^\/api\/(llm|watchdog|push|media|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -610,15 +611,16 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
 
     /* ── GitHub / Cloudflare: valida o token, cifra no cofre, guarda só metadados ── */
     if (pathname === '/api/connections' && m === 'GET') return json(await readAll<ProviderConnection>(env, 'meta:conn:'));
-    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface)$/);
+    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface|segmind)$/);
     if (prov && m === 'POST') {
       const provider = prov[1] as ProviderConnection['provider'];
       const b = await body<{ label?: string; token?: string; repo?: string }>(req);
       const token = String(b.token ?? '').trim();
       if (token.length < 20 || token.length > 400 || /\s/.test(token)) throw new HttpError(400, 'Token inválido.');
       const label = String(b.label ?? '').trim().slice(0, 60) || (provider === 'github' ? 'GitHub' : provider === 'cloudflare' ? 'Cloudflare' : provider === 'anthropic' ? 'Claude API' : provider);
-      if (provider !== 'github' && provider !== 'cloudflare' && !isProviderKey(provider, token)) throw new HttpError(400, provider === 'anthropic' ? 'Chave inválida: a da Claude API começa com sk-ant-.' : `Chave inválida para ${provider}: confira se copiou inteira, do provedor certo.`);
-      const v = provider === 'github' ? await verifyGithub(token, b.repo?.trim() || undefined, fetcher) : provider === 'anthropic' ? await verifyAnthropic(token, fetcher) : provider === 'cloudflare' ? await verifyCloudflare(token, fetcher) : await verifyProviderKey(provider, token, fetcher);
+      if (provider === 'segmind' && !SEGMIND_RE.test(token)) throw new HttpError(400, 'Chave da Segmind inválida (começa com SG_).');
+      if (provider !== 'github' && provider !== 'cloudflare' && provider !== 'segmind' && !isProviderKey(provider, token)) throw new HttpError(400, provider === 'anthropic' ? 'Chave inválida: a da Claude API começa com sk-ant-.' : `Chave inválida para ${provider}: confira se copiou inteira, do provedor certo.`);
+      const v = provider === 'github' ? await verifyGithub(token, b.repo?.trim() || undefined, fetcher) : provider === 'anthropic' ? await verifyAnthropic(token, fetcher) : provider === 'cloudflare' ? await verifyCloudflare(token, fetcher) : provider === 'segmind' ? await verifySegmind(token, fetcher) : await verifyProviderKey(provider, token, fetcher);
       if (!v.ok) throw new HttpError(400, v.error ?? 'Token recusado.');
       const id = crypto.randomUUID();
       await env.VAULT.put(`secret:conn:${id}`, await seal(token, requireVault(env), id));
@@ -822,6 +824,36 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return json({ chain: llm.chain, writeProviders: llm.writeProviders, models: { ...DEFAULT_MODELS, anthropic: llm.model, ...llm.models },
         providers: [...KEY_PROVIDERS, 'workers-ai', 'pollinations'].map((p) => ({ id: p, connected: p === 'workers-ai' ? Boolean(env.AI) : p === 'pollinations' ? true : conns.some((c) => c.provider === p), inChain: (llm.chain as string[]).includes(p), pausedUntil: cooldown.get(p) ?? 0 })),
         last: await getConfig(env, 'llmlast', null) });
+    }
+    if (pathname === '/api/media/status' && m === 'GET') {
+      await requireOwner(req, env, fetcher);
+      const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');
+      return json({
+        image: MEDIA_IMAGE_PROVIDERS.map((p) => ({ id: p, connected: p === 'pollinations' || conns.some((c) => c.provider === p) })),
+        video: MEDIA_VIDEO_PROVIDERS.map((p) => ({ id: p, connected: conns.some((c) => c.provider === p) })),
+      });
+    }
+    const media = pathname.match(/^\/api\/media\/(image|video)$/);
+    if (media && m === 'POST') {
+      await requireOwner(req, env, fetcher); await assertActive(env); await credGate(env, true);
+      const kind = media[1] as 'image' | 'video';
+      const b = await body<{ prompt?: string; provider?: MediaProvider; model?: string }>(req);
+      const prompt = String(b.prompt ?? '').trim();
+      if (!prompt || prompt.length > 2000) throw new HttpError(400, 'Descreva o que quer gerar (até 2000 caracteres).');
+      const allowed = kind === 'image' ? MEDIA_IMAGE_PROVIDERS : MEDIA_VIDEO_PROVIDERS;
+      if (b.provider && !allowed.includes(b.provider)) throw new HttpError(400, `${b.provider} não gera ${kind === 'image' ? 'imagem' : 'vídeo'}.`);
+      const provider = (b.provider ?? allowed[0]) as MediaProvider;
+      const day_ = `config:media:${day()}`; const used = Number((await env.VAULT.get(day_)) ?? '0');
+      if (used >= 40) throw new HttpError(429, 'Limite diário de gerações de mídia atingido (40/dia). Tente amanhã.');
+      const model = b.model?.trim() || DEFAULT_MEDIA_MODELS[kind][provider as keyof (typeof DEFAULT_MEDIA_MODELS)[typeof kind]];
+      let bytes: ArrayBuffer;
+      try {
+        if (provider === 'pollinations') { if (kind !== 'image') throw new MediaError('Pollinations só gera imagem.'); bytes = await pollinationsImage(prompt, fetcher, { model }); }
+        else { const { token } = await connToken(env, provider, undefined, true); bytes = provider === 'huggingface' ? await hfMedia(token, model, prompt, fetcher) : await segmindMedia(token, model, prompt, fetcher); }
+      } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(e instanceof MediaError ? 502 : 500, redact(String((e as Error)?.message ?? e)).slice(0, 300)); }
+      await env.VAULT.put(day_, String(used + 1));
+      await aud(`media.${kind}.generate:${provider}`, `${model} · "${prompt.slice(0, 60)}"`);
+      return new Response(bytes, { headers: { 'content-type': kind === 'image' ? 'image/jpeg' : 'video/mp4', 'cache-control': 'no-store' } });
     }
     if (pathname === '/api/policy' && m === 'GET') return json({ mode: await getConfig(env, 'mode', 'conservative'), rules: await getConfig<PolicyRule[]>(env, 'rules', []), disabledTools: await getConfig<string[]>(env, 'disabledTools', []), llm: await getLlm(env), models: (await import('@uob/security')).LLM_MODELS });
     if (pathname === '/api/policy' && m === 'POST') { // somente o proprietário: nem o orquestrador, nem agentes, nem a IA chegam aqui

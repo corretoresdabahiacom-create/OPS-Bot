@@ -116,3 +116,10 @@ Causa raiz real de "conexões/contas Supabase sumiram": sempre que faltava um í
 
 ## IA em cadeia: mais provedores
 Entraram na cadeia de reserva: **OpenAI**, **Mistral**, **Hugging Face** (com chave própria do usuário) e **Pollinations** (gratuito, sem nenhuma chave, serviço público). Nenhum deles tem permissão de escrita por padrão (só leitura/análise); o dono libera em Configurações se quiser.
+
+## Geração de imagem e vídeo
+- **Pollinations** (gratuito, sem nenhuma chave): só imagem.
+- **Hugging Face** (gratuito, com a chave já usada no chat): imagem e vídeo; a camada gratuita pode "dormir" (503) e pedir nova tentativa.
+- **Segmind** (pago, chave própria `SG_...`): imagem e vídeo, cobrado por geração; a senha do banco/chave nunca volta ao navegador.
+- `POST /api/media/image` e `/api/media/video` (dono, sistema ACTIVE, 40 gerações/dia): devolve os bytes direto (sem guardar nada no servidor). UI em Configurações → "Gerar imagem e vídeo".
+- Krea não tem API própria separada necessária: os modelos Krea de imagem já aparecem dentro do catálogo da Segmind.

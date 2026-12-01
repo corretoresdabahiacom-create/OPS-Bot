@@ -24,6 +24,14 @@ export async function apiImage(path: string): Promise<string> {
   return URL.createObjectURL(await r.blob());
 }
 
+/** Como apiImage, mas via POST com corpo JSON (ex.: geração de imagem/vídeo sob demanda). */
+export async function apiBlobPost(path: string, body: unknown): Promise<string> {
+  const { data } = await sb.auth.getSession();
+  const r = await fetch(`${API}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${data.session?.access_token ?? ''}` }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`);
+  return URL.createObjectURL(await r.blob());
+}
+
 /** Atualização periódica que PAUSA com a aba escondida e economiza a cota diária do KV (plano gratuito). */
 export function poll(fn: () => void, ms: number): () => void {
   const tick = () => { if (!document.hidden) fn(); };

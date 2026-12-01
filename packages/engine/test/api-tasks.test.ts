@@ -15,7 +15,7 @@ const GH_TOKEN = 'ghp_' + 'z'.repeat(36);
 
 const mint = (iat?: number) => `h.${btoa(JSON.stringify({ aal: 'aal2', ...(iat ? { iat } : {}) })).replace(/=+$/, '')}.s`;
 function world(opts: { legacy?: boolean } = {}) {
-  __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const pushCalls: string[] = []; const sbCreated: { name: string; organization_id: string; region: string; db_pass: string }[] = []; let sbProjects: { id: string; name: string; region: string; status: string; organization_id: string }[] = []; const prov: Record<string, string> = {}; const provCalls: string[] = []; let aiMode = 'off';
+  __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const pushCalls: string[] = []; const sbCreated: { name: string; organization_id: string; region: string; db_pass: string }[] = []; let sbProjects: { id: string; name: string; region: string; status: string; organization_id: string }[] = []; const prov: Record<string, string> = {}; const provCalls: string[] = []; let aiMode = 'off'; const mediaCalls: string[] = []; let mediaMode = 'ok';
   const env: Env = { SELF_REPO: 'dono/app', ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
   const core = new SovereignCore(new MapStore());
   let doDown = false, pgDown = false, keyHash = ''; let provisionAllowed = true; const rpc = fakeRpc();
@@ -37,6 +37,9 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.startsWith('https://api.anthropic.com/v1/messages') && llmDown) return new Response('{}', { status: 500 });
     if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
     if (url.startsWith('https://fcm.googleapis.com/')) { pushCalls.push(String(init?.body ?? '')); return new Response(null, { status: 201 }); }
+    if (url.startsWith('https://image.pollinations.ai/prompt/')) { mediaCalls.push(url); return mediaMode === 'fail' ? new Response('erro', { status: 503 }) : new Response(new Uint8Array([1, 2, 3])); }
+    if (url.startsWith('https://router.huggingface.co/hf-inference/models/')) { mediaCalls.push(url); return mediaMode === 'fail' ? new Response('dormindo', { status: 503 }) : mediaMode === 'auth' ? new Response('', { status: 401 }) : new Response(new Uint8Array([4, 5, 6])); }
+    if (url === 'https://api.segmind.com/v1/sdxl1.0-txt2img' && init?.method === 'POST') { mediaCalls.push(url); const d = JSON.parse(String(init.body)) as { prompt: string }; if (d.prompt === 'teste') return mediaMode === 'auth' ? new Response('', { status: 401 }) : new Response(new Uint8Array([9])); return mediaMode === 'fail' ? new Response('', { status: 402 }) : new Response(new Uint8Array([7, 8])); }
     if (url.startsWith('https://api.supabase.com/v1/organizations')) return new Response(JSON.stringify([{ id: 'org-1', name: 'Minha Org' }]));
     if (url === 'https://api.supabase.com/v1/projects' && init?.method === 'POST') { sbCreated.push(JSON.parse(String(init.body))); return new Response(JSON.stringify({ id: 'newref123', name: JSON.parse(String(init.body)).name, status: 'COMING_UP' }), { status: 201 }); }
     if (url === 'https://api.supabase.com/v1/projects') return new Response(JSON.stringify(sbProjects));
@@ -51,7 +54,7 @@ function world(opts: { legacy?: boolean } = {}) {
   };
   const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
   const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${tok}` } }), env, f);
-  return { pushCalls, sbCreated, setSb: (n: number) => { sbProjects = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `p${i}`, region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'org-1' })); }, setClaudeCredit: (v: boolean) => { claudeCredit = v; }, prov, provCalls, setAi: (m: string) => { aiMode = m; if (m === 'ok') env.AI = { run: async () => ({ response: '{"reply":"ok via workers-ai","plan":null}', usage: { prompt_tokens: 3, completion_tokens: 3 } }) }; if (m === 'fail') env.AI = { run: async () => { throw new Error('neurons quota exceeded'); } }; }, setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
+  return { pushCalls, mediaCalls, setMediaMode: (m: string) => { mediaMode = m; }, sbCreated, setSb: (n: number) => { sbProjects = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `p${i}`, region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'org-1' })); }, setClaudeCredit: (v: boolean) => { claudeCredit = v; }, prov, provCalls, setAi: (m: string) => { aiMode = m; if (m === 'ok') env.AI = { run: async () => ({ response: '{"reply":"ok via workers-ai","plan":null}', usage: { prompt_tokens: 3, completion_tokens: 3 } }) }; if (m === 'fail') env.AI = { run: async () => { throw new Error('neurons quota exceeded'); } }; }, setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
     await kv.put('secret:conn:c1', await seal(GH_TOKEN, KEY, 'c1'));
     await kv.put('meta:conn:c1', JSON.stringify({ id: 'c1', provider: 'github', label: 'gh', status: 'active', details: [], warnings: [], lastCheckedAt: 1 }));
   } };
@@ -950,5 +953,43 @@ describe('Aviso no celular (14.3)', () => {
     const key = (await (await w.get('/api/push/key')).json()) as { publicKey: string; devices: number }; expect(key.devices).toBe(1); expect(key.publicKey.length).toBeGreaterThan(60);
     expect(await w.kv.get('secret:vapid')).not.toContain('"d"'); // chave privada cifrada no cofre
     expect((await handle(new Request('https://x/api/push/key'), w.env, w.f)).status).toBe(401);
+  });
+});
+
+describe('Geração de imagem e vídeo (14 extra)', () => {
+  const SG = 'SG_' + 'h'.repeat(24), HF = 'hf_' + 'i'.repeat(30);
+  it('status lista provedores e exige dono', async () => {
+    const w = world(); await w.ready();
+    expect((await handle(new Request('https://x/api/media/status'), w.env, w.f)).status).toBe(401);
+    const st = (await (await w.get('/api/media/status')).json()) as { image: { id: string; connected: boolean }[] };
+    expect(st.image.find((p) => p.id === 'pollinations')?.connected).toBe(true);
+    expect(st.image.find((p) => p.id === 'huggingface')?.connected).toBe(false);
+  });
+  it('Pollinations: gera imagem sem nenhuma chave; vídeo é recusado (Pollinations não faz vídeo)', async () => {
+    const w = world(); await w.ready();
+    const r = await w.post('/api/media/image', { prompt: 'um gato astronauta', provider: 'pollinations' });
+    expect(r.status).toBe(200); expect(r.headers.get('content-type')).toBe('image/jpeg'); expect(w.mediaCalls.length).toBe(1);
+    expect((await w.post('/api/media/video', { prompt: 'x', provider: 'pollinations' })).status).toBe(400);
+  });
+  it('Hugging Face: exige conexão própria; modelo "dormindo" (503) vira erro 502 claro', async () => {
+    const w = world(); await w.ready();
+    expect((await w.post('/api/media/image', { prompt: 'x', provider: 'huggingface' })).status).toBe(409);
+    expect((await w.post('/api/connections/huggingface', { token: HF })).status).toBe(201);
+    w.setMediaMode('fail'); expect((await w.post('/api/media/video', { prompt: 'x', provider: 'huggingface' })).status).toBe(502);
+    w.setMediaMode('ok'); expect((await w.post('/api/media/video', { prompt: 'x', provider: 'huggingface' })).status).toBe(200);
+  });
+  it('Segmind: chave inválida recusada na conexão; sem crédito permite conectar mas falha ao gerar', async () => {
+    const w = world(); await w.ready();
+    expect((await w.post('/api/connections/segmind', { token: 'SG_curta' })).status).toBe(400);
+    w.setMediaMode('fail'); expect((await w.post('/api/connections/segmind', { token: SG })).status).toBe(201); // 402 na verificação = chave válida, sem crédito
+    expect((await w.post('/api/media/image', { prompt: 'poster', provider: 'segmind' })).status).toBe(502);
+    w.setMediaMode('ok'); expect((await w.post('/api/media/image', { prompt: 'poster', provider: 'segmind' })).status).toBe(200);
+  });
+  it('limite diário (40) e kill switch bloqueiam; nada sai sem o dono', async () => {
+    const w = world(); await w.ready(); await w.kv.put('config:media:' + new Date().toISOString().slice(0, 10), '40');
+    expect((await w.post('/api/media/image', { prompt: 'x', provider: 'pollinations' })).status).toBe(429);
+    await w.kv.delete('config:media:' + new Date().toISOString().slice(0, 10));
+    await w.post('/api/system/state', { state: 'PAUSED' });
+    expect((await w.post('/api/media/image', { prompt: 'x', provider: 'pollinations' })).status).toBe(423);
   });
 });
