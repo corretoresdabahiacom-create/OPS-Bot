@@ -1,4 +1,5 @@
 import type { Approval, AutonomyMode, Environment, Operation, OperationKind, PolicyRule, Provider, SystemState } from '@uob/contracts';
+import { agentFor, AGENTS, auditTask, type AuditVerdict } from './agents';
 import { consumeApproval, createApproval, evaluate, redact, sha256 } from '@uob/security';
 
 /* ───────── Contratos ───────── */
@@ -9,7 +10,7 @@ export interface Evidence { at: number; tool: string; summary: string; hash: str
 export interface Step {
   id: string; tool: string; params: Record<string, unknown>; dependsOn: string[];
   status: StepStatus; attempts: number; maxAttempts: number; opId: string; key: string;
-  risk?: string; reason?: string; approval?: Approval; approved?: boolean;
+  agent?: string; risk?: string; reason?: string; approval?: Approval; approved?: boolean;
   startedAt?: number; nextAt?: number; waitUntil?: number; unconfirmed?: boolean;
   result?: unknown; error?: string; intervention?: boolean; evidence: Evidence[];
 }
@@ -17,6 +18,7 @@ export interface Task {
   id: string; title: string; orgId: string; createdAt: number; updatedAt: number; state: TaskState;
   steps: Step[]; leaseUntil?: number; deadLetter?: boolean; origin?: string; proposed?: boolean; notified?: string[];
   pendingAudit: { action: string; resource: string; result: 'ok' | 'denied' | 'error' }[];
+  audit?: AuditVerdict;
 }
 export interface StepInfo { key: string; attempt: number; startedAt: number }
 export type CheckResult = { state: 'done'; result: unknown } | { state: 'pending' } | { state: 'absent' };
@@ -24,6 +26,7 @@ export interface Tool {
   id: string; label: string; kind: OperationKind; provider: Provider; environment: Environment;
   params: string; // descrição legível dos parâmetros
   timeoutMs?: number; maxWaitMs?: number;
+  agent?: string; // agente especialista responsável (padrão: tabela AGENTS)
   validate(p: Record<string, unknown>): string | null;
   resource(p: Record<string, unknown>): string;
   run(p: Record<string, unknown>, s: StepInfo): Promise<unknown>;
@@ -32,6 +35,7 @@ export interface Tool {
   verify(p: Record<string, unknown>, result: unknown, s: StepInfo): Promise<boolean>;
 }
 export type Registry = Record<string, Tool>;
+export * from './agents';
 
 export interface Deps {
   tools: Registry; now?: () => number; budgetMs?: number; concurrency?: number;
@@ -61,6 +65,9 @@ export function validatePlan(specs: StepSpec[], tools: Registry): string[] {
     const e = t.validate(s.params ?? {});
     if (e) errs.push(`${s.id}: ${e}`);
   }
+  const mut = new Map<string, number>();
+  for (const s of specs) { const t = tools[s.tool]; if (!t) continue; const a = agentFor(t); if (!a) { errs.push(`Nenhum agente habilitado para ${s.tool}.`); continue; } if (isMutating(t)) mut.set(a, (mut.get(a) ?? 0) + 1); }
+  for (const [a, n] of mut) { const max = AGENTS.find((x) => x.id === a)!.maxMutating; if (n > max) errs.push(`O agente ${a} pode alterar no máximo ${max} coisa(s) por tarefa (o plano pede ${n}).`); }
   for (const s of specs) for (const d of s.dependsOn ?? []) if (!ids.has(d)) errs.push(`${s.id} depende de etapa inexistente: ${d}`);
   if (!errs.length) { // ciclos: remoção de nós sem dependências pendentes
     const left = new Map(specs.map((s) => [s.id, new Set(s.dependsOn ?? [])]));
@@ -76,7 +83,7 @@ export function createTask(title: string, orgId: string, specs: StepSpec[], tool
   if (errs.length) throw new Error(errs.join(' '));
   const id = crypto.randomUUID();
   return { id, title: title.slice(0, 120), orgId, createdAt: now, updatedAt: now, state: 'running', origin, pendingAudit: [],
-    steps: specs.map((s) => ({ id: s.id, tool: s.tool, params: s.params ?? {}, dependsOn: s.dependsOn ?? [], status: 'pending', attempts: 0,
+    steps: specs.map((s) => ({ id: s.id, tool: s.tool, params: s.params ?? {}, dependsOn: s.dependsOn ?? [], status: 'pending', attempts: 0, agent: agentFor(tools[s.tool]!),
       maxAttempts: Math.min(5, Math.max(1, s.maxAttempts ?? 3)), opId: crypto.randomUUID(), key: `${id}:${s.id}`, evidence: [] })) };
 }
 
@@ -126,7 +133,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
 function settle(task: Task): void {
   if (task.state === 'cancelled') return;
   const st = task.steps.map((s) => s.status);
-  if (st.every((s) => s === 'done')) task.state = 'done';
+  if (st.every((s) => s === 'done')) { task.state = 'done'; task.audit = auditTask(task); if (!task.audit.ok) task.pendingAudit.push({ action: 'auditor.falha', resource: `${task.id}: ${task.audit.findings.filter((x) => x.level === 'falha').length} achado(s)`, result: 'error' }); }
   else if (st.includes('failed')) { task.state = task.steps.some((s) => s.intervention) ? 'intervention_required' : 'failed'; task.deadLetter = true; for (const s of task.steps) if (['pending', 'awaiting_approval'].includes(s.status)) { s.status = 'blocked'; s.error ??= 'Bloqueada por falha anterior.'; } }
   else if (st.includes('running') || st.includes('pending')) task.state = 'running';
   else if (st.includes('awaiting_approval')) task.state = 'awaiting_approval';

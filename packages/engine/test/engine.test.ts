@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { approveStep, cancelTask, createTask, rejectStep, tick, validatePlan, type Deps, type Registry, type Tool } from '../src/index';
+import { approveStep, auditTask, cancelTask, createTask, rejectStep, tick, validatePlan, type Deps, type Registry, type Tool } from '../src/index';
 
 const mk = (id: string, o: Partial<Tool> & { log?: string[] } = {}): Tool => ({
-  id, label: id, kind: 'read', provider: 'system', environment: 'development', params: '', validate: () => null, resource: () => id,
+  id, label: id, kind: 'read', provider: 'system', environment: 'development', agent: 'developer', params: '', validate: () => null, resource: () => id,
   run: async () => { o.log?.push(`run:${id}`); return { ok: id }; }, verify: async () => true, ...o,
 });
 const reg = (...t: Tool[]): Registry => Object.fromEntries(t.map((x) => [x.id, x]));
@@ -137,5 +137,38 @@ describe('recuperação e idempotência', () => {
     const t = createTask('t', 'o', [{ id: 'a', tool: 'a' }, { id: 'b', tool: 'b' }, { id: 'c', tool: 'c', dependsOn: ['a', 'b'] }], tools);
     await tick(t, deps(tools));
     expect(order.slice(0, 2).sort()).toEqual(['s:a', 's:b']); expect(order.at(-1)).toBe('run:c');
+  });
+});
+
+describe('agentes especialistas e auditor (Fase 8)', () => {
+  it('cada etapa recebe o agente responsável e o plano respeita o teto de alterações por agente', () => {
+    const tools = reg(mk('r', { agent: 'discovery' }), mk('w', { kind: 'branch.create', agent: 'cloud' }));
+    const t = createTask('x', 'o', [{ id: 'a', tool: 'r' }, { id: 'b', tool: 'w' }], tools);
+    expect(t.steps.map((s) => s.agent)).toEqual(['discovery', 'cloud']);
+    expect(() => createTask('x', 'o', [1, 2, 3].map((i) => ({ id: 'w' + i, tool: 'w' })), tools)).toThrow(/agente cloud pode alterar no máximo 2/);
+    expect(() => createTask('x', 'o', [{ id: 'a', tool: 'sem' }], tools)).toThrow(/desconhecida/);
+  });
+  it('ferramenta sem agente é recusada (falha fechada)', () => {
+    const tools = reg(mk('r', { agent: undefined as unknown as string }));
+    expect(() => createTask('x', 'o', [{ id: 'a', tool: 'r' }], tools)).toThrow(/Nenhum agente habilitado/);
+  });
+  it('tarefa concluída recebe veredito do auditor com evidências', async () => {
+    const tools = reg(mk('r', { agent: 'discovery' }));
+    const t = createTask('x', 'o', [{ id: 'a', tool: 'r' }], tools); await tick(t, deps(tools));
+    expect(t.state).toBe('done'); expect(t.audit?.ok).toBe(true);
+  });
+  it('auditor reprova: sem evidência, R4 sem aprovação, dependência não concluída e agente sem aceite', async () => {
+    const tools = reg(mk('r', { agent: 'discovery' }));
+    const t = createTask('x', 'o', [{ id: 'a', tool: 'r' }, { id: 'b', tool: 'r', dependsOn: ['a'] }], tools); await tick(t, deps(tools));
+    const forged = structuredClone(t); forged.steps[0]!.evidence = []; forged.steps[1]!.risk = 'R4'; forged.steps[1]!.approved = false; forged.steps[0]!.status = 'pending'; forged.origin = 'agent:x';
+    const v = auditTask(forged); expect(v.ok).toBe(false);
+    const msgs = v.findings.map((f) => f.msg).join('|');
+    expect(msgs).toMatch(/sem aceite/); expect(msgs).toMatch(/R4 executada sem aprovação/); expect(msgs).toMatch(/dependência não concluída/);
+    forged.steps[1]!.status = 'done'; forged.steps[0]!.status = 'done'; expect(auditTask(forged).findings.map((f) => f.msg).join('|')).toMatch(/sem evidência/);
+  });
+  it('R3 liberada por política vira aviso, não falha', () => {
+    const tools = reg(mk('r', { agent: 'discovery' })); const t = createTask('x', 'o', [{ id: 'a', tool: 'r' }], tools);
+    Object.assign(t.steps[0]!, { status: 'done', risk: 'R3', approved: false, reason: 'Coberta pela política p1.', evidence: [{ at: 1, tool: 'r', summary: 's', hash: 'h' }] });
+    const v = auditTask(t); expect(v.ok).toBe(true); expect(v.findings[0]!.level).toBe('aviso');
   });
 });

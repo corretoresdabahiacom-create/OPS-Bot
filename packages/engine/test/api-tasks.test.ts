@@ -1049,3 +1049,22 @@ describe('Canal de proposta para agentes (token só de proposta)', () => {
     expect((await asAgent(w, t.token, '/api/agent/propose', 'POST', STEPS)).status).toBe(401); // DISABLED revoga os tokens emitidos antes
   });
 });
+
+describe('Fase 6/8: admissão de tarefas e painel de agentes', () => {
+  const mkTask = (w: ReturnType<typeof world>, i: number) => w.post('/api/tasks', { title: 't' + i, steps: [{ id: 'b', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/x' + i } }] });
+  it('limita tarefas simultâneas em andamento e libera quando uma termina', async () => {
+    const w = world(); await w.ready();
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) { const r = await mkTask(w, i); expect(r.status).toBe(201); ids.push(((await r.json()) as { id: string }).id); }
+    const r9 = await mkTask(w, 9); expect(r9.status).toBe(429); expect(((await r9.json()) as { error: string }).error).toMatch(/limite 8/);
+    expect((await w.post(`/api/tasks/${ids[0]}/cancel`)).status).toBe(200);
+    expect((await mkTask(w, 10)).status).toBe(201);
+  });
+  it('painel de agentes lista papéis, ferramentas e contagem de etapas; só o dono acessa', async () => {
+    const w = world(); await w.ready(); await mkTask(w, 1);
+    const a = (await (await w.get('/api/agents')).json()) as { agents: { id: string; tools: string[]; steps: number }[] };
+    expect(a.agents.find((x) => x.id === 'developer')).toMatchObject({ tools: expect.arrayContaining(['github.branch.create']), steps: 1 });
+    expect(a.agents.map((x) => x.id)).toEqual(expect.arrayContaining(['discovery', 'database', 'cloud', 'qa', 'browser', 'local', 'auditor']));
+    expect((await w.handleRaw(new Request('https://x/api/agents'))).status).toBe(401);
+  });
+});

@@ -7,7 +7,7 @@ import { allowedEndpoint, generateVapid, sendTickle, type PushSub, type VapidKey
 import { FAIL_DISABLE, FAIL_PAUSE, WINDOW_MS, assess, hardenOnly } from './watchdog';
 export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
-import { approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
+import { AGENTS, agentFor, approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, type Ports } from './tools';
 import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, POLLINATIONS_RE, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifyPollinations, verifySegmind, type MediaProvider } from '@uob/connectors';
@@ -356,6 +356,9 @@ async function askChain(env: Env, fetcher: typeof fetch, llm: LlmConfig, sys: st
   if (!attempts.some((a) => !/não conectado|não ligado/.test(a))) throw new HttpError(409, 'Conecte a Claude API (ou uma IA reserva: Gemini, Groq, OpenRouter, DeepSeek) primeiro.');
   throw new HttpError(503, `Nenhuma IA respondeu. ${attempts.join(' | ')}. Conecte ou recarregue um provedor em Conexões/Configurações.`);
 }
+const MAX_LIVE_TASKS = 8;
+/** Admissão (Fase 6): limita tarefas simultâneas em andamento para não esgotar cotas nem criar filas sem fim. */
+const admit = async (env: Env) => { const live = (await listTasks(env)).filter((t) => !t.proposed && ['running', 'awaiting_approval', 'intervention_required'].includes(t.state)).length; if (live >= MAX_LIVE_TASKS) throw new HttpError(429, `Já há ${live} tarefas em andamento (limite ${MAX_LIVE_TASKS}). Conclua, aprove ou cancele alguma antes de iniciar outra.`); };
 const listTasks = async (env: Env) => (await readAll<Task>(env, 'task:', 120)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 50);
 
 
@@ -419,6 +422,7 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
   if (used_.provider !== 'anthropic') reply += `\n\n(Respondido por ${used_.provider}: ${used_.attempts.length ? used_.attempts[0]!.slice(0, 120) : 'Claude fora da cadeia'}.)`;
   if (lastProvider !== used_.provider) { lastProvider = used_.provider; await env.VAULT.put('config:llmlast', JSON.stringify({ provider: used_.provider, at: Date.now(), attempts: used_.attempts.slice(0, 5) })); }
   if (!out.plan || errs.length) { await auditApi(env, ctx, fetcher, 'chat', redact(message).slice(0, 120)); return { reply: errs.length ? `${reply}\n\n(Não consegui montar um plano válido: ${errs.join('; ')})` : reply, task: null }; }
+  try { await admit(env); } catch (e) { return { reply: `${reply}\n\n(${(e as Error).message})`, plan: null } as never; }
   const task = createTask(String(out.plan.title ?? 'Tarefa do chat'), ctx.orgId ?? 'org', out.plan.steps!, deps.tools, 'chat');
   await saveTask(env)(task);
   await auditApi(env, ctx, fetcher, 'chat.plano', `${task.id}: ${task.title}`);
@@ -509,7 +513,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
-    if (/^\/api\/(llm|watchdog|push|media|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview|agent\/tokens)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (/^\/api\/(llm|watchdog|push|media|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview|agents|agent\/tokens)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -889,6 +893,10 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       await notifyOwner(env, fetcher);
       return json({ id: task.id, state: task.state, note: 'Proposta registrada. Nada executa até o dono aceitar no painel.' }, 201);
     }
+    if (pathname === '/api/agents' && m === 'GET') {
+      const tasks = await listTasks(env); const reg = (await engineDeps(env, fetcher)).tools;
+      return json({ agents: AGENTS.map((a) => ({ ...a, tools: Object.values(reg).filter((t) => agentFor(t) === a.id).map((t) => t.id), steps: tasks.reduce((n, t) => n + t.steps.filter((s) => s.agent === a.id).length, 0) })), audits: tasks.filter((t) => t.audit).slice(0, 10).map((t) => ({ id: t.id, title: t.title, ok: t.audit!.ok, findings: t.audit!.findings })) });
+    }
     if (pathname === '/api/policy' && m === 'GET') return json({ mode: await getConfig(env, 'mode', 'conservative'), rules: await getConfig<PolicyRule[]>(env, 'rules', []), disabledTools: await getConfig<string[]>(env, 'disabledTools', []), llm: await getLlm(env), models: (await import('@uob/security')).LLM_MODELS });
     if (pathname === '/api/policy' && m === 'POST') { // somente o proprietário: nem o orquestrador, nem agentes, nem a IA chegam aqui
       const b = await body<{ rules?: unknown; disabledTools?: unknown; llm?: Partial<LlmConfig> }>(req);
@@ -921,7 +929,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       const b = await body<{ title?: string; steps?: StepSpec[]; idempotencyKey?: string }>(req);
       const dedupe = b.idempotencyKey ? `taskkey:${await sha256(String(b.idempotencyKey))}` : null;
       if (dedupe) { const ex = await env.VAULT.get(dedupe); if (ex) return json(await loadTask(env, ex)); }
-      let task: Task;
+      await admit(env); let task: Task;
       try { task = createTask(String(b.title ?? 'Tarefa'), ctx!.orgId ?? 'org', Array.isArray(b.steps) ? b.steps : [], (await engineDeps(env, fetcher)).tools, 'api'); }
       catch (e) { throw new HttpError(400, (e as Error).message); }
       await saveTask(env)(task); if (dedupe) await env.VAULT.put(dedupe, task.id);
@@ -934,7 +942,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       if (!tk[2] && !tk[3] && m === 'GET') return json(task);
       if (tk[2] === 'run' && m === 'POST') { await assertActive(env); return json(await runTask(env, fetcher, task, ctx)); }
       if (tk[2] === 'accept' && m === 'POST') { // o dono revisa a proposta do agente e só então ela passa a existir para o motor (políticas e aprovações por etapa continuam valendo)
-        await assertActive(env);
+        await assertActive(env); await admit(env);
         if (!task.proposed) throw new HttpError(409, 'Essa tarefa não é uma proposta pendente.');
         task.proposed = false; task.state = 'running'; task.pendingAudit.push({ action: 'task.accept', resource: task.id, result: 'ok' });
         await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx));

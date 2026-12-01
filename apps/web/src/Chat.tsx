@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProviderConnection } from '@uob/contracts';
 import { api, apiImage, poll } from './api';
 
-interface Step { id: string; tool: string; params: Record<string, unknown>; status: string; risk?: string; reason?: string; error?: string; attempts: number; result?: unknown; evidence: { summary: string }[]; dependsOn: string[] }
-export interface TaskView { id: string; title: string; state: string; steps: Step[]; createdAt: number; deadLetter?: boolean; proposed?: boolean; origin?: string }
+interface Step { id: string; agent?: string; tool: string; params: Record<string, unknown>; status: string; risk?: string; reason?: string; error?: string; attempts: number; result?: unknown; evidence: { summary: string }[]; dependsOn: string[] }
+export interface TaskView { id: string; title: string; state: string; audit?: { ok: boolean; findings: { step?: string; level: string; msg: string }[] }; steps: Step[]; createdAt: number; deadLetter?: boolean; proposed?: boolean; origin?: string }
 const LIVE = ['running', 'awaiting_approval', 'intervention_required'];
 const BADGE: Record<string, string> = { done: 'text-acid border-acid/40', running: 'text-neon border-neon/40', pending: 'text-slate-400 border-white/10', awaiting_approval: 'text-amber-300 border-amber-300/50', failed: 'text-red-400 border-red-400/40', blocked: 'text-slate-500 border-white/10', cancelled: 'text-slate-500 border-white/10', intervention_required: 'text-amber-300 border-amber-300/50' };
 const LABEL: Record<string, string> = { done: 'concluída', running: 'em andamento', pending: 'na fila', awaiting_approval: 'aguarda sua aprovação', failed: 'falhou', blocked: 'bloqueada', cancelled: 'cancelada', intervention_required: 'precisa de você' };
@@ -28,7 +28,7 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
       <div className="flex flex-wrap items-center gap-2 justify-between"><span className="text-neon">{t.title}</span><Badge s={t.state} /></div>
       {t.steps.map((s) => (
         <div key={s.id} className={`rounded-lg border p-3 space-y-1.5 ${s.status === 'awaiting_approval' ? 'border-amber-300/50 bg-amber-300/5' : 'border-white/5'}`}>
-          <div className="flex flex-wrap items-center gap-2 justify-between"><span><span className="text-slate-500">{s.id}</span> · {s.tool}{s.risk && <span className="ml-2 text-slate-500">{s.risk}</span>}</span><Badge s={s.status} /></div>
+          <div className="flex flex-wrap items-center gap-2 justify-between"><span><span className="text-slate-500">{s.id}</span> · {s.tool}{s.agent && <span className="ml-2 text-neon/70">[{s.agent}]</span>}{s.risk && <span className="ml-2 text-slate-500">{s.risk}</span>}</span><Badge s={s.status} /></div>
           <div className="text-slate-400 break-all">{Object.entries(s.params).map(([k, v]) => `${k}=${fmt(v)}`).join('  ')}</div>
           {s.reason && s.status === 'awaiting_approval' && <div className="text-amber-300">{s.reason}</div>}
           {s.error && <div className="text-red-400">{s.error}</div>}
@@ -40,6 +40,7 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
               <button disabled={busy} onClick={() => act(`/steps/${s.id}/reject`)} className="px-4 py-2 rounded-lg border border-red-400/40 text-red-400 hover:bg-red-400/10">✕ Rejeitar</button>
             </div>)}
         </div>))}
+      {t.audit && <div className={t.audit.ok ? 'text-acid/80' : 'text-red-400'}>{t.audit.ok ? '✓ Auditor: evidências conferidas' : '✕ Auditor reprovou:'}{t.audit.findings.map((f, i) => <div key={i} className="text-slate-400">· {f.level}: {f.msg}</div>)}</div>}
       {err && <div className="text-red-400">{err}</div>}
       {['failed', 'intervention_required'].includes(t.state) && <button disabled={busy} onClick={() => act('/retry')} className="px-3 py-1.5 rounded-lg border border-warn/50 text-warn font-mono text-xs">↻ Reprocessar (pedirá nova aprovação)</button>}
       {t.proposed && <div className="rounded-lg border border-amber-300/50 bg-amber-300/5 p-3 space-y-2">

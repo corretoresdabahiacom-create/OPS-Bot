@@ -132,3 +132,16 @@ Entraram na cadeia de reserva: **OpenAI**, **Mistral**, **Hugging Face** (com ch
 - O token não alcança nenhuma rota do dono (aprovar, política, estado, conexões, criar tokens). Sistema fora de ACTIVE bloqueia propostas (423); DISABLED/LOCKDOWN invalidam tokens emitidos antes (401). Revogação vale na hora.
 - Testes: 5 novos (formato/segredo, proposta parada, isolamento de rotas, revogação/adulteração, limites/kill switch); mutação da trava `proposed` detectada.
 - Limites: só propõe ferramentas do Registry (GitHub, Supabase, runner, navegador). Comandos do LEA/PowerShell ainda não passam por aqui (o `lea.ps1` segue sem prova no Windows).
+
+## Fases 6–9 (fechamento)
+
+- **Fase 6 (Motor):** limite de admissão (máx. 8 tarefas vivas, 429 acima), teto de etapas que alteram por agente, propostas de agentes só rodam após aceite do dono.
+- **Fase 7 (Runners):** runner efêmero (15 min, token somente leitura) já existente; sem mudança de código nesta rodada.
+- **Fase 8 (Agentes):** `packages/engine/src/agents.ts` com papéis, lista de ferramentas por agente, falha fechada quando a ferramenta não tem agente, e Auditor que confere as evidências gravadas (não a palavra do executor). Painel "Agentes especialistas" no Admin (`GET /api/agents`) e selo do Auditor em cada tarefa.
+- **Fase 9 (Navegador):** `browser.yml` com Playwright e lista de domínios já existente; sem mudança nesta rodada.
+
+### Desvios aceitos (plano gratuito)
+- Sem Cloudflare Queues/Workflows: o motor usa Durable Object + `tick`.
+- CPU/memória/rede do runner hospedado não são configuráveis.
+- Navegador sem laço visual (só `ui_changed`/`intervention`).
+- Seleção de modelo só pela cadeia de provedores, sem decisão por custo.
