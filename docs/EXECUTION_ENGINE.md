@@ -26,4 +26,6 @@ Cada ferramenta pertence a um agente com lista de ferramentas e teto de etapas q
 - Lease evita dois executores na mesma tarefa.
 
 ## Ferramentas atuais
-`github.repo.read`, `github.branch.create`, `github.file.put`, `github.pr.open`, `github.deploy`, `github.runner.install`, `runner.run`, `supabase.migrations.status`, `supabase.migrations.apply`, `cloudflare.url`, além das de navegador e LEA.
+`github.repo.read`, `github.repo.create`, `project.scaffold`, `github.branch.create`, `github.file.put`, `github.pr.open`, `github.deploy`, `github.runner.install`, `runner.run`, `supabase.migrations.status`, `supabase.migrations.apply`, `cloudflare.url`, `cloudflare.workers.list`, `cloudflare.deployments`, `cloudflare.kv.list`, `cloudflare.zones`, `cloudflare.dns.list`, `cloudflare.dns.upsert` (única que altera: exige aprovação), além das de navegador e LEA.
+
+**Projeto novo a partir de texto:** o chat monta o plano `github.repo.create` → `project.scaffold` (até 25 arquivos num único commit, em branch, nunca em main) → `github.pr.open`. Os arquivos passam por varredura de segredos e recusam `.github/`, `.env`, chaves e scripts de instalação automática. O repositório do próprio bot nunca é alvo.

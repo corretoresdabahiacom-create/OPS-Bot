@@ -3,6 +3,9 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-01
+- Geração de projetos a partir de linguagem natural: `github.repo.create` + `project.scaffold` (varredura de segredos, sem workflows/.env/scripts de instalação).
+- Conector Cloudflare completo: Workers, publicações, namespaces KV (sem valores), zonas, DNS (listar e criar/atualizar com aprovação).
+- Documentação: DATA_MODEL, EXECUTION_ENGINE, API, CHANGELOG.
 - Fases 6–9: agentes especialistas, Auditor independente, limite de 8 tarefas vivas, painel "Agentes especialistas".
 - Canal para agentes (só propõe; dono aceita) com tokens de hash único.
 - Mídia: Pollinations passa a usar a API nova com chave própria; Hugging Face e Segmind.

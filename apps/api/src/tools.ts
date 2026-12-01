@@ -1,6 +1,6 @@
 import { BROWSER_SOURCE, RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
-import { validateLeaJob, type LeaJob } from '@uob/security';
+import { redact, validateLeaJob, type LeaJob } from '@uob/security';
 import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, workersUrl } from '@uob/connectors';
 
 /** Portas para credenciais: o motor nunca vê tokens; cada ferramenta pede só o que precisa, decifrado em memória. */
@@ -38,6 +38,41 @@ export const RUNNER_YML = RUNNER_SOURCE;
 export const BROWSER_YML = BROWSER_SOURCE;
 const WORKFLOWS: [string, string][] = [[RUNNER_FILE, RUNNER_YML], [BROWSER_FILE, BROWSER_YML]];
 
+
+/* ───────── Geração de projetos: validação dos arquivos ───────── */
+const SCAFFOLD_DENY = [/^\.github\//i, /(^|\/)\.git(\/|modules$)/i, /(^|\/)\.env(?!\.example$)/i, /\.(pem|key|p12|pfx)$/i, /^\.npmrc$/i, /^wrangler\.toml$/i];
+const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'preprepare', 'postprepare'];
+/** Valida o conjunto de arquivos de um projeto novo. Devolve o primeiro problema ou null. */
+export function badScaffold(files: unknown): string | null {
+  if (!Array.isArray(files) || !files.length) return 'files: lista de {path, content} obrigatória';
+  if (files.length > 25) return 'no máximo 25 arquivos por projeto';
+  const seen = new Set<string>(); let total = 0;
+  for (const f of files as { path?: unknown; content?: unknown }[]) {
+    const path = String(f?.path ?? ''); const content = f?.content;
+    if (!path || path.length > 200 || /[%\\\u0000-\u001f]/.test(path) || path.startsWith('/') || path.split('/').some((x) => x === '..' || x === '.' || x === '')) return `caminho inválido: ${path.slice(0, 60)}`;
+    if (SCAFFOLD_DENY.some((r) => r.test(path))) return `caminho não permitido em projeto gerado: ${path}`;
+    if (seen.has(path.toLowerCase())) return `arquivo repetido: ${path}`; seen.add(path.toLowerCase());
+    if (typeof content !== 'string' || content.length > 100_000 || content.includes('\u0000')) return `conteúdo inválido (texto até 100 KB): ${path}`;
+    total += content.length;
+    if (redact(content) !== content) return `${path} parece conter um segredo (chave/token): remova antes de gravar`;
+    if (/(^|\/)package\.json$/i.test(path)) {
+      let j: { scripts?: Record<string, unknown> };
+      try { j = JSON.parse(content); } catch { return `${path} não é JSON válido`; }
+      const bad = Object.keys(j.scripts ?? {}).find((k) => LIFECYCLE.includes(k));
+      if (bad) return `${path}: script "${bad}" roda sozinho na instalação e não é permitido`;
+    }
+  }
+  return total > 300_000 ? 'tamanho total acima de 300 KB' : null;
+}
+const CF_NAME = /^[\w-]{1,63}$/, CF_ID = /^[a-f0-9]{32}$/, DNS_TYPES = ['A', 'AAAA', 'CNAME', 'TXT'];
+const badDns = (p: Record<string, unknown>) => first(
+  CF_ID.test(String(p.zone ?? '')) ? null : 'zone: id da zona (32 hex)',
+  DNS_TYPES.includes(String(p.type)) ? null : `type: ${DNS_TYPES.join('|')}`,
+  /^(?=.{3,253}$)([a-zA-Z0-9_*-]+\.)+[a-zA-Z0-9-]+$/.test(String(p.name ?? '')) ? null : 'name: nome completo (ex.: app.exemplo.com)',
+  typeof p.content === 'string' && p.content.length >= 1 && p.content.length <= 500 && !/[\u0000-\u001f]/.test(p.content) ? null : 'content inválido',
+  p.ttl === undefined || p.ttl === 1 || (Number(p.ttl) >= 60 && Number(p.ttl) <= 86400) ? null : 'ttl: 1 (automático) ou 60–86400',
+  p.proxied === undefined || (typeof p.proxied === 'boolean' && String(p.type) !== 'TXT') ? null : 'proxied só para A/AAAA/CNAME');
+
 export function buildTools(ports: Ports, selfRepo?: string): Registry {
   const gh = async (path: string, init: RequestInit = {}) => {
     const token = await ports.github();
@@ -57,6 +92,21 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
   const findPr = async (repo: string, head: string) => {
     const r = await ok(await gh(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${repo.split('/')[0]}:${head}`)}`), 'listar PRs');
     return ((await r.json()) as { number: number; html_url: string }[])[0] ?? null;
+  };
+
+  const cfAcc = async () => (await ports.cloudflare()).account;
+  const cf = async (path: string, init: RequestInit = {}) => {
+    const { token } = await ports.cloudflare();
+    const r = await ports.fetcher(`https://api.cloudflare.com/client/v4${path}`, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
+    const j = (await r.json().catch(() => ({}))) as { success?: boolean; result?: unknown; errors?: { message: string }[] };
+    if (!r.ok || j.success === false) throw new Error(`Cloudflare ${r.status}: ${(j.errors ?? []).map((e) => e.message).join('; ').slice(0, 160) || 'erro'}`);
+    return j.result as any;
+  };
+  const dnsFind = async (p: Record<string, unknown>) => ((await cf(`/zones/${p.zone}/dns_records?type=${p.type}&name=${encodeURIComponent(String(p.name))}`)) as { id: string; content: string; proxied?: boolean }[])[0] ?? null;
+  const treePaths = async (repo: string, branch: string): Promise<string[] | null> => {
+    const r = await gh(`/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+    if (r.status === 404 || r.status === 409) return null;
+    await ok(r, 'ler árvore'); return ((await r.json()) as { tree: { path: string; type: string }[] }).tree.filter((x) => x.type === 'blob').map((x) => x.path);
   };
 
   return Object.fromEntries([
@@ -198,6 +248,75 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
       validate: () => null, resource: () => 'ops-bot',
       run: async () => { const { token, account } = await ports.cloudflare(); return { url: await workersUrl(token, account, 'ops-bot', ports.fetcher), dashboard: `https://dash.cloudflare.com/${account}/workers/services/view/ops-bot/production` }; },
       verify: async (_p, r) => /^https:\/\//.test(String((r as { url?: string }).url)) }),
+
+    /* ── Geração de projetos ── */
+    T({ id: 'github.repo.create', label: 'Criar repositório novo (privado por padrão)', kind: 'code.change', provider: 'github', environment: 'development', params: 'repo (dono/nome, dono = conta conectada), description?, private? (padrão true)',
+      validate: (p) => first(badRepo(p), isSelf(p.repo, selfRepo) ? 'esse é o repositório do próprio bot' : null, p.private === undefined || typeof p.private === 'boolean' ? null : 'private deve ser true/false'), resource: (p) => `novo:${p.repo}`,
+      run: async (p) => {
+        const [owner, name] = String(p.repo).split('/');
+        const me = ((await (await ok(await gh('/user'), 'ler conta')).json()) as { login: string }).login;
+        if (me.toLowerCase() !== owner!.toLowerCase()) throw new Error(`O dono precisa ser a conta conectada (${me}).`);
+        if ((await gh(`/repos/${p.repo}`)).status !== 404) throw new Error('Já existe um repositório com esse nome.');
+        const r = await ok(await gh('/user/repos', { method: 'POST', body: JSON.stringify({ name, description: String(p.description ?? '').slice(0, 200), private: p.private !== false, auto_init: true }) }), 'criar repositório (exige token com permissão de criar repositórios)');
+        const j = (await r.json()) as { full_name: string; html_url: string; default_branch: string };
+        return { repo: j.full_name, url: j.html_url, defaultBranch: j.default_branch };
+      },
+      check: async (p) => {
+        const r = await gh(`/repos/${p.repo}`); if (r.status === 404) return { state: 'absent' };
+        await ok(r, 'ler repositório'); const j = (await r.json()) as { full_name: string; html_url: string; default_branch: string; created_at: string };
+        if (Date.now() - Date.parse(j.created_at) < 30 * 60_000) return { state: 'done', result: { repo: j.full_name, url: j.html_url, defaultBranch: j.default_branch, existed: true } };
+        throw new Error('Já existia um repositório com esse nome antes desta tarefa: nada foi alterado.');
+      },
+      verify: async (p) => (await gh(`/repos/${p.repo}`)).ok }),
+
+    T({ id: 'project.scaffold', label: 'Gravar os arquivos de um projeto novo em uma branch (1 commit)', kind: 'code.change', provider: 'github', environment: 'development', params: 'repo, branch, files: [{path, content}] (até 25 arquivos, 100 KB cada), message?',
+      validate: (p) => first(badRepo(p), badBranch(p.branch), ['main', 'master'].includes(String(p.branch)) ? 'não grave direto em main: use uma branch e abra um PR' : null, isSelf(p.repo, selfRepo) ? 'componente soberano: o próprio bot não é alterado por geração de projeto' : null, badScaffold(p.files)),
+      resource: (p) => `${p.repo}#${p.branch} (${(p.files as unknown[]).length} arquivos)`,
+      run: async (p) => {
+        const repo = String(p.repo); const files = p.files as { path: string; content: string }[];
+        const def = ((await (await ok(await gh(`/repos/${repo}`), 'ler repositório')).json()) as { default_branch: string }).default_branch;
+        const head = ((await (await ok(await gh(`/repos/${repo}/git/ref/heads/${def}`), 'ler branch base')).json()) as { object: { sha: string } }).object.sha;
+        const baseTree = ((await (await ok(await gh(`/repos/${repo}/git/commits/${head}`), 'ler commit base')).json()) as { tree: { sha: string } }).tree.sha;
+        const tree = ((await (await ok(await gh(`/repos/${repo}/git/trees`, { method: 'POST', body: JSON.stringify({ base_tree: baseTree, tree: files.map((f) => ({ path: f.path, mode: '100644', type: 'blob', content: f.content })) }) }), 'montar árvore')).json()) as { sha: string }).sha;
+        const commit = ((await (await ok(await gh(`/repos/${repo}/git/commits`, { method: 'POST', body: JSON.stringify({ message: String(p.message ?? 'feat: projeto inicial (OPS Bot)').slice(0, 200), tree, parents: [head] }) }), 'criar commit')).json()) as { sha: string }).sha;
+        const ref = await gh(`/repos/${repo}/git/refs`, { method: 'POST', body: JSON.stringify({ ref: `refs/heads/${p.branch}`, sha: commit }) });
+        if (ref.status === 422) await ok(await gh(`/repos/${repo}/git/refs/heads/${p.branch}`, { method: 'PATCH', body: JSON.stringify({ sha: commit, force: false }) }), 'atualizar branch');
+        else await ok(ref, 'criar branch');
+        return { branch: p.branch, commit, files: files.length };
+      },
+      check: async (p) => { const paths = await treePaths(String(p.repo), String(p.branch)); const want = (p.files as { path: string }[]).map((f) => f.path); return paths && want.every((w) => paths.includes(w)) ? { state: 'done', result: { branch: p.branch, files: want.length, confirmed: true } } : { state: 'absent' }; },
+      verify: async (p) => { const paths = await treePaths(String(p.repo), String(p.branch)); return Boolean(paths) && (p.files as { path: string }[]).every((f) => paths!.includes(f.path)); } }),
+
+    /* ── Cloudflare: leitura ── */
+    T({ id: 'cloudflare.workers.list', label: 'Listar Workers da conta', kind: 'read', provider: 'cloudflare', environment: 'production', params: '—', validate: () => null, resource: () => 'workers',
+      run: async () => { const a = await cfAcc(); return { workers: ((await cf(`/accounts/${a}/workers/scripts`)) as { id: string; modified_on?: string }[]).slice(0, 100).map((w) => ({ name: w.id, modified: w.modified_on })) }; },
+      verify: async (_p, r) => Array.isArray((r as { workers?: unknown }).workers) }),
+    T({ id: 'cloudflare.deployments', label: 'Ver publicações recentes de um Worker', kind: 'read', provider: 'cloudflare', environment: 'production', params: 'script (nome do Worker)',
+      validate: (p) => (CF_NAME.test(String(p.script ?? '')) ? null : 'script inválido'), resource: (p) => String(p.script),
+      run: async (p) => { const a = await cfAcc(); const r = (await cf(`/accounts/${a}/workers/scripts/${p.script}/deployments`)) as { deployments?: { id: string; created_on: string; source?: string }[] }; return { deployments: (r.deployments ?? []).slice(0, 10).map((d) => ({ id: d.id, at: d.created_on, source: d.source })) }; },
+      verify: async (_p, r) => Array.isArray((r as { deployments?: unknown }).deployments) }),
+    T({ id: 'cloudflare.kv.list', label: 'Listar namespaces KV (só nomes; nunca valores)', kind: 'read', provider: 'cloudflare', environment: 'production', params: '—', validate: () => null, resource: () => 'kv',
+      run: async () => { const a = await cfAcc(); return { namespaces: ((await cf(`/accounts/${a}/storage/kv/namespaces?per_page=100`)) as { id: string; title: string }[]).map((n) => ({ id: n.id, title: n.title })) }; },
+      verify: async (_p, r) => Array.isArray((r as { namespaces?: unknown }).namespaces) }),
+    T({ id: 'cloudflare.zones', label: 'Listar zonas (domínios) da conta', kind: 'read', provider: 'cloudflare', environment: 'production', params: '—', validate: () => null, resource: () => 'zones',
+      run: async () => { const a = await cfAcc(); return { zones: ((await cf(`/zones?account.id=${a}&per_page=50`)) as { id: string; name: string; status: string }[]).map((z) => ({ id: z.id, name: z.name, status: z.status })) }; },
+      verify: async (_p, r) => Array.isArray((r as { zones?: unknown }).zones) }),
+    T({ id: 'cloudflare.dns.list', label: 'Listar registros DNS de uma zona', kind: 'read', provider: 'cloudflare', environment: 'production', params: 'zone (id da zona)',
+      validate: (p) => (CF_ID.test(String(p.zone ?? '')) ? null : 'zone: id da zona (32 hex)'), resource: (p) => `zona ${p.zone}`,
+      run: async (p) => ({ records: ((await cf(`/zones/${p.zone}/dns_records?per_page=100`)) as { id: string; type: string; name: string; content: string; proxied?: boolean; ttl: number }[]).map((r) => ({ id: r.id, type: r.type, name: r.name, content: r.content.slice(0, 120), proxied: r.proxied, ttl: r.ttl })) }),
+      verify: async (_p, r) => Array.isArray((r as { records?: unknown }).records) }),
+
+    /* ── Cloudflare: alteração (exige aprovação) ── */
+    T({ id: 'cloudflare.dns.upsert', label: 'Criar/atualizar um registro DNS', kind: 'dns.change', provider: 'cloudflare', environment: 'production', params: 'zone, type (A|AAAA|CNAME|TXT), name (completo), content, ttl? (1 ou 60–86400), proxied?',
+      validate: badDns, resource: (p) => `${p.type} ${p.name} → ${String(p.content).slice(0, 60)}`,
+      run: async (p) => {
+        const body = JSON.stringify({ type: p.type, name: p.name, content: p.content, ttl: p.ttl ?? 1, ...(p.proxied !== undefined ? { proxied: p.proxied } : {}) });
+        const cur = await dnsFind(p);
+        const r = (await cf(cur ? `/zones/${p.zone}/dns_records/${cur.id}` : `/zones/${p.zone}/dns_records`, { method: cur ? 'PATCH' : 'POST', body })) as { id: string };
+        return { id: r.id, updated: Boolean(cur) };
+      },
+      check: async (p) => { const c = await dnsFind(p); return c && c.content === p.content && (p.proxied === undefined || c.proxied === p.proxied) ? { state: 'done', result: { id: c.id, confirmed: true } } : { state: 'absent' }; },
+      verify: async (p) => { const c = await dnsFind(p); return Boolean(c) && c!.content === p.content; } }),
   ]) as Registry;
 }
 

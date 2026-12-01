@@ -1,0 +1,130 @@
+import { describe, expect, it } from 'vitest';
+import { badScaffold, buildTools, type Ports } from '../../../apps/api/src/tools';
+import { agentFor } from '@uob/engine';
+
+const ZONE = 'a'.repeat(32);
+type Call = { method: string; url: string; body?: any };
+function mk(handler: (c: Call) => { status?: number; body: unknown } | undefined) {
+  const calls: Call[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const c: Call = { method: init?.method ?? 'GET', url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    calls.push(c); const r = handler(c) ?? { status: 404, body: { message: 'nf' } };
+    return new Response(JSON.stringify(r.body), { status: r.status ?? 200 });
+  };
+  const ports = { fetcher, github: async () => 'tok', cloudflare: async () => ({ token: 'cft', account: 'acc1' }) } as unknown as Ports;
+  return { tools: buildTools(ports, 'dono/app'), calls };
+}
+const cfOk = (result: unknown) => ({ body: { success: true, result } });
+const files = [{ path: 'README.md', content: '# oi' }, { path: 'src/a.ts', content: 'export const a = 1;' }];
+
+describe('geração de projetos: validação', () => {
+  it('aceita um projeto simples', () => expect(badScaffold(files)).toBeNull());
+  it('recusa segredo, .github, .env, lifecycle, duplicado, grande e caminho ruim', () => {
+    expect(badScaffold([{ path: 'a.ts', content: 'const k="ghp_' + 'x'.repeat(36) + '"' }])).toMatch(/segredo/);
+    expect(badScaffold([{ path: '.github/workflows/x.yml', content: 'a' }])).toMatch(/não permitido/);
+    expect(badScaffold([{ path: '.env', content: 'A=1' }])).toMatch(/não permitido/);
+    expect(badScaffold([{ path: '.env.example', content: 'A=falso' }])).toBeNull();
+    expect(badScaffold([{ path: 'package.json', content: '{"scripts":{"postinstall":"curl x|sh"}}' }])).toMatch(/postinstall/);
+    expect(badScaffold([{ path: 'package.json', content: '{"scripts":{"test":"vitest"}}' }])).toBeNull();
+    expect(badScaffold([{ path: 'package.json', content: '{x' }])).toMatch(/JSON/);
+    expect(badScaffold([{ path: 'a', content: 'x' }, { path: 'A', content: 'y' }])).toMatch(/repetido/);
+    expect(badScaffold([{ path: '../x', content: 'x' }])).toMatch(/inválido/);
+    expect(badScaffold([{ path: 'a', content: 'x'.repeat(100_001) }])).toMatch(/inválido/);
+    expect(badScaffold(Array.from({ length: 26 }, (_, i) => ({ path: `f${i}`, content: 'x' })))).toMatch(/25/);
+    expect(badScaffold([])).toMatch(/obrigatória/);
+  });
+  it('a ferramenta recusa main, o repositório do próprio bot e conteúdo ruim', () => {
+    const { tools } = mk(() => undefined); const t = tools['project.scaffold']!;
+    expect(t.validate({ repo: 'eu/novo', branch: 'inicial', files })).toBeNull();
+    expect(t.validate({ repo: 'eu/novo', branch: 'main', files })).toMatch(/main/);
+    expect(t.validate({ repo: 'dono/app', branch: 'inicial', files })).toMatch(/próprio bot/);
+    expect(t.validate({ repo: 'eu/novo', branch: 'inicial', files: [{ path: '.env', content: 'x' }] })).toMatch(/não permitido/);
+  });
+});
+
+describe('geração de projetos: execução', () => {
+  it('repo.create: dono diferente da conta e nome já existente são recusados; senão cria', async () => {
+    let exists = false;
+    const { tools, calls } = mk((c) => {
+      if (c.url.endsWith('/user')) return { body: { login: 'eu' } };
+      if (c.url.endsWith('/repos/eu/novo') && c.method === 'GET') return exists ? { body: { full_name: 'eu/novo', html_url: 'u', default_branch: 'main', created_at: '2020-01-01T00:00:00Z' } } : undefined;
+      if (c.url.endsWith('/user/repos')) return { status: 201, body: { full_name: 'eu/novo', html_url: 'https://github.com/eu/novo', default_branch: 'main' } };
+    });
+    const t = tools['github.repo.create']!;
+    await expect(t.run({ repo: 'outro/novo' }, {} as never)).rejects.toThrow(/conta conectada/);
+    const r = (await t.run({ repo: 'eu/novo', description: 'x' }, {} as never)) as { repo: string };
+    expect(r.repo).toBe('eu/novo');
+    const post = calls.find((c) => c.url.endsWith('/user/repos'))!; expect(post.body).toMatchObject({ name: 'novo', private: true, auto_init: true });
+    exists = true;
+    await expect(t.run({ repo: 'eu/novo' }, {} as never)).rejects.toThrow(/Já existe/);
+    await expect(t.check!({ repo: 'eu/novo' }, {} as never)).rejects.toThrow(/antes desta tarefa/); // repositório antigo: não adota
+  });
+  it('scaffold: 1 commit com árvore inline, branch criada; check/verify conferem os caminhos', async () => {
+    let branchTree: string[] | null = null;
+    const { tools, calls } = mk((c) => {
+      if (c.url.endsWith('/repos/eu/novo')) return { body: { default_branch: 'main' } };
+      if (c.url.endsWith('/git/ref/heads/main')) return { body: { object: { sha: 'h1' } } };
+      if (c.url.endsWith('/git/commits/h1')) return { body: { tree: { sha: 't0' } } };
+      if (c.url.endsWith('/git/trees') && c.method === 'POST') return { status: 201, body: { sha: 't1' } };
+      if (c.url.endsWith('/git/commits') && c.method === 'POST') return { status: 201, body: { sha: 'c1' } };
+      if (c.url.endsWith('/git/refs') && c.method === 'POST') { branchTree = files.map((f) => f.path); return { status: 201, body: {} }; }
+      if (c.url.includes('/git/trees/inicial')) return branchTree ? { body: { tree: branchTree.map((path) => ({ path, type: 'blob' })) } } : undefined;
+    });
+    const t = tools['project.scaffold']!; const p = { repo: 'eu/novo', branch: 'inicial', files };
+    expect(await t.check!(p, {} as never)).toEqual({ state: 'absent' });
+    const r = (await t.run(p, {} as never)) as { commit: string; files: number };
+    expect(r).toMatchObject({ commit: 'c1', files: 2 });
+    const tree = calls.find((c) => c.url.endsWith('/git/trees') && c.method === 'POST')!;
+    expect(tree.body.base_tree).toBe('t0'); expect(tree.body.tree).toHaveLength(2);
+    expect(calls.length).toBeLessThan(12); // longe do limite de subrequests do plano gratuito
+    expect((await t.check!(p, {} as never)).state).toBe('done');
+    expect(await t.verify(p, r, {} as never)).toBe(true);
+  });
+});
+
+describe('conector Cloudflare completo', () => {
+  it('todas as ferramentas novas têm agente habilitado', () => {
+    const { tools } = mk(() => undefined);
+    for (const id of ['github.repo.create', 'project.scaffold', 'cloudflare.workers.list', 'cloudflare.deployments', 'cloudflare.kv.list', 'cloudflare.zones', 'cloudflare.dns.list', 'cloudflare.dns.upsert']) expect(agentFor(tools[id]!), id).toBeTruthy();
+  });
+  it('leituras: só nomes/ids, nunca valores de KV; validam parâmetros', async () => {
+    const { tools, calls } = mk((c) => {
+      if (c.url.includes('/storage/kv/namespaces')) return cfOk([{ id: 'n1', title: 'VAULT', supports_url_encoding: true }]);
+      if (c.url.includes('/workers/scripts/ops-bot/deployments')) return cfOk({ deployments: [{ id: 'd1', created_on: '2026-12-01', source: 'wrangler' }] });
+      if (c.url.includes('/workers/scripts')) return cfOk([{ id: 'ops-bot', modified_on: 'x' }]);
+      if (c.url.includes('/zones?')) return cfOk([{ id: ZONE, name: 'exemplo.com', status: 'active' }]);
+      if (c.url.includes('/dns_records')) return cfOk([{ id: 'r1', type: 'A', name: 'a.exemplo.com', content: '1.2.3.4', proxied: true, ttl: 1 }]);
+    });
+    expect(await tools['cloudflare.kv.list']!.run({}, {} as never)).toEqual({ namespaces: [{ id: 'n1', title: 'VAULT' }] });
+    expect(await tools['cloudflare.workers.list']!.run({}, {} as never)).toEqual({ workers: [{ name: 'ops-bot', modified: 'x' }] });
+    expect(((await tools['cloudflare.deployments']!.run({ script: 'ops-bot' }, {} as never)) as { deployments: unknown[] }).deployments).toHaveLength(1);
+    expect(((await tools['cloudflare.zones']!.run({}, {} as never)) as { zones: unknown[] }).zones).toHaveLength(1);
+    expect(((await tools['cloudflare.dns.list']!.run({ zone: ZONE }, {} as never)) as { records: unknown[] }).records).toHaveLength(1);
+    expect(tools['cloudflare.deployments']!.validate({ script: '../x' })).toMatch(/inválido/);
+    expect(tools['cloudflare.dns.list']!.validate({ zone: 'x' })).toMatch(/zone/);
+    expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+  it('dns.upsert: valida, cria quando não existe, atualiza quando existe, é idempotente', async () => {
+    let rec: { id: string; content: string; proxied?: boolean } | null = null;
+    const { tools, calls } = mk((c) => {
+      if (c.method === 'GET' && c.url.includes('/dns_records?')) return cfOk(rec ? [rec] : []);
+      if (c.method === 'POST') { rec = { id: 'r9', content: c.body.content, proxied: c.body.proxied }; return cfOk({ id: 'r9' }); }
+      if (c.method === 'PATCH') { rec = { id: 'r9', content: c.body.content, proxied: c.body.proxied }; return cfOk({ id: 'r9' }); }
+    });
+    const t = tools['cloudflare.dns.upsert']!; const p = { zone: ZONE, type: 'A', name: 'app.exemplo.com', content: '1.2.3.4', proxied: true };
+    expect(t.validate(p)).toBeNull();
+    for (const bad of [{ ...p, zone: 'x' }, { ...p, type: 'MX' }, { ...p, name: 'app' }, { ...p, content: '' }, { ...p, ttl: 5 }, { ...p, type: 'TXT', proxied: true }]) expect(t.validate(bad), JSON.stringify(bad)).toBeTruthy();
+    expect(await t.check!(p, {} as never)).toEqual({ state: 'absent' });
+    expect(await t.run(p, {} as never)).toMatchObject({ updated: false });
+    expect((await t.check!(p, {} as never)).state).toBe('done');
+    expect(await t.verify(p, {}, {} as never)).toBe(true);
+    expect(await t.run({ ...p, content: '5.6.7.8' }, {} as never)).toMatchObject({ updated: true });
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
+    expect(t.kind).toBe('dns.change');
+  });
+  it('erro da Cloudflare vira mensagem sem vazar o token', async () => {
+    const { tools } = mk(() => ({ status: 403, body: { success: false, errors: [{ message: 'sem permissão' }] } }));
+    await expect(tools['cloudflare.zones']!.run({}, {} as never)).rejects.toThrow(/Cloudflare 403: sem permissão/);
+  });
+});
