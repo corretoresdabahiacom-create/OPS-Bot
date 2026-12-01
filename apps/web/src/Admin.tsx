@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { ProviderConnection } from '@uob/contracts';
 import { StorePanel } from './Store';
-import { api } from './api';
+import { api, poll } from './api';
 
 export function Card({ title, children, className = '' }: { title?: string; children: ReactNode; className?: string }) {
   return (
@@ -25,10 +25,10 @@ interface Overview {
   accounts: { label: string; status: string; used: number; limit: number }[];
   bindings: { projectId: string; projectRef: string }[];
 }
-export function useOverview(every = 10000) {
+export function useOverview(every = 45000) {
   const [d, setD] = useState<Overview | null>(null); const [err, setErr] = useState('');
   const load = useCallback(async () => { try { setD(await api<Overview>('/api/overview')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
-  useEffect(() => { void load(); const i = setInterval(load, every); return () => clearInterval(i); }, [load, every]);
+  useEffect(() => { void load(); return poll(() => void load(), every); }, [load, every]);
   return { d, err, load };
 }
 const fmtN = (n: number) => n.toLocaleString('pt-BR');
@@ -83,7 +83,7 @@ export function Dashboard({ phases }: { phases: [string, string, string][] }) {
 }
 
 export function Approvals() {
-  const { d, err, load } = useOverview(5000); const [busy, setBusy] = useState(''); const [msg, setMsg] = useState('');
+  const { d, err, load } = useOverview(20000); const [busy, setBusy] = useState(''); const [msg, setMsg] = useState('');
   const act = async (taskId: string, stepId: string, what: 'approve' | 'reject') => { setBusy(taskId + stepId); setMsg(''); try { await api(`/api/tasks/${taskId}/steps/${stepId}/${what}`, 'POST'); await load(); } catch (e) { setMsg((e as Error).message); } setBusy(''); };
   if (!d) return <Loading err={err} />;
   return (
@@ -113,7 +113,7 @@ const EXPLAIN: Record<St, string> = {
   DISABLED: 'Tudo bloqueado, inclusive o uso de credenciais do cofre; execuções suspensas.', EMERGENCY_LOCKDOWN: 'Bloqueio imediato e total: credenciais isoladas, execuções suspensas, LEA recusa tudo.',
 };
 export function Sovereign({ onChanged }: { onChanged: (s: string) => void }) {
-  const { d, err, load } = useOverview(8000); const [pending, setPending] = useState<St | null>(null); const [msg, setMsg] = useState<ReactNode>('');
+  const { d, err, load } = useOverview(30000); const [pending, setPending] = useState<St | null>(null); const [msg, setMsg] = useState<ReactNode>('');
   if (!d) return <Loading err={err} />;
   const go = async (s: St) => {
     setMsg('');

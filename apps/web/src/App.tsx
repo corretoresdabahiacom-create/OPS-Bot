@@ -18,7 +18,7 @@ const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['chat', 'Ch
 
 export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => void }) {
   const [tab, setTab] = useState<Tab>('dash');
-  const { d } = useOverview(10000);
+  const { d } = useOverview(45000);
   const state = d?.state ?? 'ACTIVE';
   const waiting = d?.approvals.length ?? 0;
   const badge = (id: Tab) => id === 'approvals' && waiting > 0 ? <span className="ml-auto text-[10px] bg-warn text-void rounded px-1.5">{waiting}</span> : null;

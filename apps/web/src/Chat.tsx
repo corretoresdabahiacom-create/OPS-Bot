@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProviderConnection } from '@uob/contracts';
-import { api, apiImage } from './api';
+import { api, apiImage, poll } from './api';
 
 interface Step { id: string; tool: string; params: Record<string, unknown>; status: string; risk?: string; reason?: string; error?: string; attempts: number; result?: unknown; evidence: { summary: string }[]; dependsOn: string[] }
 export interface TaskView { id: string; title: string; state: string; steps: Step[]; createdAt: number; deadLetter?: boolean }
@@ -107,7 +107,7 @@ export function Chat() {
 export function Tasks() {
   const [tasks, setTasks] = useState<TaskView[] | null>(null); const [err, setErr] = useState(''); const [filter, setFilter] = useState('all');
   const load = useCallback(async () => { try { setTasks(await api<TaskView[]>('/api/tasks')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
-  useEffect(() => { void load(); const i = setInterval(load, 15000); return () => clearInterval(i); }, [load]);
+  useEffect(() => { void load(); return poll(() => void load(), 30000); }, [load]);
   const shown = tasks?.filter((t) => filter === 'all' || (filter === 'failed' ? ['failed', 'intervention_required'].includes(t.state) : t.state === filter));
   return (
     <div className="space-y-4 max-w-3xl">

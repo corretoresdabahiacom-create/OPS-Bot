@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from './api';
+import { api, poll } from './api';
 
 interface Health { active: 'do' | 'pg' | 'invalido'; durableObject: { bound: boolean; ok: boolean }; supabase: { ok: boolean } }
 const NAME = { do: 'Durable Object', pg: 'Supabase', invalido: 'inválido' } as const;
@@ -10,7 +10,7 @@ const Dot = ({ ok }: { ok: boolean }) => <span className={ok ? 'text-acid' : 'te
 export function StorePanel() {
   const [h, setH] = useState<Health | null>(null); const [msg, setMsg] = useState(''); const [err, setErr] = useState(''); const [ask, setAsk] = useState<'do' | 'pg' | ''>(''); const [busy, setBusy] = useState(false);
   const load = useCallback(async () => { try { setH(await api<Health>('/api/system/store')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
-  useEffect(() => { void load(); const i = setInterval(load, 15000); return () => clearInterval(i); }, [load]);
+  useEffect(() => { void load(); return poll(() => void load(), 60000); }, [load]);
   const run = async (fn: () => Promise<string>) => { setBusy(true); setErr(''); setMsg(''); try { setMsg(await fn()); } catch (e) { setErr((e as Error).message); } setBusy(false); setAsk(''); await load(); };
   const provision = () => run(async () => { const r = await api<{ ready: boolean }>('/api/system/store/provision', 'POST'); return r.ready ? '✓ Substituto preparado e respondendo.' : 'Chave registrada, mas o banco ainda não responde.'; });
   const sw = (to: 'do' | 'pg') => run(async () => { const r = await api<{ note: string; state: string }>('/api/system/store/switch', 'POST', { to }); return `✓ Agora usando ${NAME[to]}. Estado: ${r.state}. ${r.note}`; });

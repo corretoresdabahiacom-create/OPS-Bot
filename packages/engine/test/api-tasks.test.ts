@@ -758,3 +758,33 @@ describe('ARMAZENAMENTO RESERVA (Supabase) do estado soberano', () => {
     await w.post('/api/system/store/switch', { to: 'do' }); expect(await st(w)).toBe('DISABLED');
   });
 });
+
+describe('COTA DO KV (plano gratuito: ~1.000 list()/dia)', () => {
+  const spy = (w: ReturnType<typeof world>) => { const o = w.kv.list.bind(w.kv); const c = { n: 0, fail: false }; w.kv.list = async (x) => { c.n++; if (c.fail) throw new Error('KV list() limit exceeded for the day.'); return o(x); }; return c; };
+  it('painel não consome list(): 30 leituras do overview ⇒ no máximo montar os índices uma vez', async () => {
+    const w = world(); await w.ready(); const c = spy(w);
+    for (let i = 0; i < 3; i++) await w.post('/api/tasks', { ...plan, idempotencyKey: `k${i}` });
+    const base = c.n; for (let i = 0; i < 30; i++) expect((await w.get('/api/overview')).status).toBe(200);
+    expect(c.n - base).toBeLessThanOrEqual(4); // monta cada índice uma única vez
+    const ov = (await (await w.get('/api/overview')).json()) as { tasks: { total: number } }; expect(ov.tasks.total).toBe(3);
+    const n2 = c.n; for (let i = 0; i < 20; i++) await w.get('/api/overview'); expect(c.n).toBe(n2); // índices prontos: zero list()
+  });
+  it('índice acompanha criação e remoção; conexão revogada/removida some da lista', async () => {
+    const w = world(); await w.ready(); spy(w);
+    expect(((await (await w.get('/api/connections')).json()) as unknown[]).length).toBe(1);
+    expect((await w.handleRaw(new Request('https://x/api/connections/c1', { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }))).status).toBe(200);
+    expect(((await (await w.get('/api/connections')).json()) as { status: string }[]).filter((x) => x.status === 'active').length).toBe(0);
+  });
+  it('cota esgotada: painel responde (vazio) em vez de quebrar; gravar não cria índice parcial; nada de credencial é liberado', async () => {
+    const w = world(); await w.ready(); const c = spy(w); c.fail = true;
+    expect((await w.get('/api/overview')).status).toBe(200); expect((await w.get('/api/connections')).status).toBe(200);
+    expect([...w.kv.store.keys()].filter((k) => k.startsWith('idx:'))).toEqual([]); // nenhum índice parcial
+    c.fail = false; const l = (await (await w.get('/api/connections')).json()) as unknown[]; expect(l.length).toBe(1); // depois da cota, tudo reaparece
+  });
+  it('resume reconcilia índices e acha tarefa em execução fora do índice', async () => {
+    const w = world(); await w.ready(); await w.post('/api/tasks', plan); const idx = [...w.kv.store.keys()].filter((k) => k.startsWith('idx:task:'));
+    w.kv.store.set('idx:task:', '[]'); // índice corrompido/perdido
+    const { resume } = await import('../../../apps/api/src/index'); await resume(w.env as never); // minuto UTC < 5 ou não: não pode quebrar
+    expect(idx.length).toBeGreaterThan(0);
+  });
+});

@@ -79,9 +79,38 @@ const metaKey = (id: string) => `meta:supabase:${id}`;
 const secretKey = (id: string) => `secret:supabase:${id}`;
 const bindKey = (projectId: string) => `binding:${projectId}`;
 
-async function readAll<T>(env: Env, prefix: string): Promise<T[]> {
-  const { keys } = await env.VAULT.list({ prefix });
-  return Promise.all(keys.map(async (k) => JSON.parse((await env.VAULT.get(k.name))!) as T));
+/* ── Índices no KV: o plano gratuito da Cloudflare permite só ~1.000 list() por dia. Listas passam a vir de um índice (1 get). ──
+   O índice é mantido nas gravações/remoções; um recálculo por hora (cron) corrige qualquer corrida rara. Chave faltando no índice
+   só esconde o item (falha fechada: nunca o torna utilizável). */
+const IDX = ['task:', 'meta:conn:', 'meta:supabase:', 'binding:', 'config:bsess:'] as const;
+const idxKey = (p: string) => `idx:${p}`;
+const isLimit = (e: unknown) => /limit exceeded/i.test(String((e as Error)?.message ?? e));
+function trackedKV(kv: KV): KV {
+  const pre = (k: string) => IDX.find((x) => k.startsWith(x));
+  const load = async (p: string): Promise<string[] | null> => { const r = await kv.get(idxKey(p)); return r ? (JSON.parse(r) as string[]) : null; };
+  return {
+    get: (k) => kv.get(k), list: (o) => kv.list(o),
+    put: async (k, v) => {
+      await kv.put(k, v); const p = pre(k); if (!p) return;
+      let ids = await load(p);
+      if (!ids) { try { ids = (await kv.list({ prefix: p })).keys.map((x) => x.name); } catch { return; } } // sem índice e sem como montá-lo agora: não cria índice parcial
+      else if (ids.includes(k)) return; else ids = [k, ...ids];
+      await kv.put(idxKey(p), JSON.stringify(ids.slice(0, 2000)));
+    },
+    delete: async (k) => { await kv.delete(k); const p = pre(k); if (!p) return; const ids = await load(p); if (ids?.includes(k)) await kv.put(idxKey(p), JSON.stringify(ids.filter((x) => x !== k))); },
+  };
+}
+async function reindex(env: Env): Promise<void> { for (const p of IDX) { try { await env.VAULT.put(idxKey(p), JSON.stringify((await env.VAULT.list({ prefix: p })).keys.map((x) => x.name).slice(0, 2000))); } catch (e) { if (!isLimit(e)) throw e; } } }
+async function readAll<T>(env: Env, prefix: string, limit = 500): Promise<T[]> {
+  let names: string[];
+  const raw = (IDX as readonly string[]).includes(prefix) ? await env.VAULT.get(idxKey(prefix)) : null;
+  if (raw) names = JSON.parse(raw) as string[];
+  else {
+    try { names = (await env.VAULT.list({ prefix })).keys.map((k) => k.name); } catch (e) { if (isLimit(e)) return []; throw e; } // cota diária do KV esgotada: lista vazia (nunca libera credencial)
+    if ((IDX as readonly string[]).includes(prefix)) { try { await env.VAULT.put(idxKey(prefix), JSON.stringify(names.slice(0, 2000))); } catch { /* tenta depois */ } }
+  }
+  const out = await Promise.all(names.slice(0, limit).map(async (n) => { const r = await env.VAULT.get(n); return r ? (JSON.parse(r) as T) : null; }));
+  return out.filter((x): x is Awaited<T> & {} => x !== null) as T[];
 }
 const listAccounts = async (env: Env) => (await readAll<SupabaseAccount>(env, 'meta:supabase:')).sort((a, b) => a.label.localeCompare(b.label));
 async function getAccount(env: Env, id: string): Promise<SupabaseAccount> {
@@ -267,7 +296,7 @@ interface Usage { calls: number; inTok: number; outTok: number }
 const readUsage = async (env: Env, k: string): Promise<Usage> => { const r = await env.VAULT.get(k); if (!r) return { calls: 0, inTok: 0, outTok: 0 }; try { const j = JSON.parse(r) as Partial<Usage> | number; return typeof j === 'number' ? { calls: j, inTok: 0, outTok: 0 } : { calls: j.calls ?? 0, inTok: j.inTok ?? 0, outTok: j.outTok ?? 0 }; } catch { return { calls: Number(r) || 0, inTok: 0, outTok: 0 }; } };
 const bump = async (env: Env, k: string, u: Usage) => { const c = await readUsage(env, k); await env.VAULT.put(k, JSON.stringify({ calls: c.calls + u.calls, inTok: c.inTok + u.inTok, outTok: c.outTok + u.outTok })); };
 const getLlm = async (env: Env) => ({ ...DEFAULT_LLM, ...(await getConfig<Partial<LlmConfig>>(env, 'llm', {})) });
-const listTasks = async (env: Env) => (await readAll<Task>(env, 'task:')).sort((a, b) => b.createdAt - a.createdAt).slice(0, 50);
+const listTasks = async (env: Env) => (await readAll<Task>(env, 'task:', 120)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 50);
 
 
 /* ───────── Orquestrador (Fase 8, 1ª versão): conversa → plano tipado → motor ───────── */
@@ -334,8 +363,8 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
   return { reply, task: await runTask(env, fetcher, task, ctx) };
 }
 
-export async function handle(req: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
-  fetchers.set(env, fetcher);
+export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fetch): Promise<Response> {
+  const env: Env = { ...env0, VAULT: trackedKV(env0.VAULT) }; fetchers.set(env, fetcher);
   const { pathname } = new URL(req.url);
   const m = req.method;
   let ctx: Ctx | null = null;
@@ -770,7 +799,9 @@ async function auditorEndpoint(req: Request, env: Env, pathname: string): Promis
   const rec = (await sovCall(env, { op: 'restrict', to: 'EMERGENCY_LOCKDOWN', actor: 'auditor', extra: { reason: String(b.reason ?? 'sem motivo').slice(0, 300) } })) as SovRecord;
   return sign(JSON.stringify({ state: rec.state, version: rec.version }));
 }
-export async function resume(env: Env, fetcher: typeof fetch = fetch): Promise<number> {
+export async function resume(env0: Env, fetcher: typeof fetch = fetch): Promise<number> {
+  const env: Env = { ...env0, VAULT: trackedKV(env0.VAULT) }; fetchers.set(env, fetcher);
+  if (new Date().getUTCMinutes() < 5) await reindex(env).catch(() => undefined); // 1×/hora: reconcilia os índices
   let n = 0;
   for (const t of await listTasks(env)) if (t.state === 'running') { await runTask(env, fetcher, t, null); n++; }
   return n;

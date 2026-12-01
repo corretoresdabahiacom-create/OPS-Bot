@@ -23,3 +23,11 @@ export async function apiImage(path: string): Promise<string> {
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return URL.createObjectURL(await r.blob());
 }
+
+/** Atualização periódica que PAUSA com a aba escondida e economiza a cota diária do KV (plano gratuito). */
+export function poll(fn: () => void, ms: number): () => void {
+  const tick = () => { if (!document.hidden) fn(); };
+  const i = setInterval(tick, ms); const vis = () => { if (!document.hidden) fn(); };
+  document.addEventListener('visibilitychange', vis);
+  return () => { clearInterval(i); document.removeEventListener('visibilitychange', vis); };
+}

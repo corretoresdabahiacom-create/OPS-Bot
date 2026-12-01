@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from './api';
+import { api, poll } from './api';
 import { Card } from './Admin';
 
 interface Dev { id: string; label: string; roots: string[]; paused?: boolean; revoked?: boolean; lastSeen: number; online: boolean; host?: string }
@@ -14,7 +14,7 @@ export function Lea() {
   const [exe, setExe] = useState('git'); const [args, setArgs] = useState('status'); const [cwd, setCwd] = useState('C:\\Projetos\\app'); const [root, setRoot] = useState('C:\\Projetos');
   const [res, setRes] = useState<{ ok: boolean; reasons: string[] } | null>(null);
   const load = useCallback(async () => { try { const r = await api<{ devices: Dev[]; scriptSha: string; policySha: string }>('/api/lea/devices'); setDevs(r.devices.filter((d) => !d.revoked)); setSha({ s: r.scriptSha, p: r.policySha }); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
-  useEffect(() => { void load(); const i = setInterval(load, 10000); return () => clearInterval(i); }, [load]);
+  useEffect(() => { void load(); return poll(() => void load(), 30000); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setErr(''); try { await fn(); await load(); } catch (e) { setErr((e as Error).message); } };
   const pair = () => act(async () => setCode(await api('/api/lea/pair', 'POST', { label, roots: roots.split(/[\n;]+/).map((s) => s.trim()).filter(Boolean) })));
   const check = () => act(async () => setRes(await api('/api/lea/validate', 'POST', { executable: exe, args: args.split(/\s+/).filter(Boolean), cwd, allowedRoots: [root] })));
