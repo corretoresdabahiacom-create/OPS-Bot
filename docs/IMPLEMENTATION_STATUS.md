@@ -69,3 +69,16 @@ Pacote `@uob/engine` + `apps/api/src/tools.ts`.
 - Testes: 157 passando (+8 de Postgres exigem `UOB_TEST_PG`); mutações das proteções detectadas (CAS, revogação, trava externa, kill switch do LEA, ticket, auditor, restrict, revalidação de job, filtro de domínio).
 - **Limitações honestas**: o `lea.ps1` não pôde ser executado onde foi escrito (sem PowerShell) — rode `.\lea.ps1 selftest` no Windows antes de usar; refresh tokens do Supabase só são revogados para o dono que acionou (a trava externa não os revoga); o auditor precisa de deploy com `AUDITOR_KEY`; o ticket do login aparece nos inputs do workflow (por isso só repos privados); limites do plano gratuito do Durable Object se aplicam.
 - **Pendente**: aprovação pelo celular, vigia automático, criação automática de projeto Supabase.
+
+## Fase 13 — Fila (planejada, ainda NÃO implementada)
+Ordem definida pelo dono em 2026-12-01:
+1. **Substituto do Durable Object**: store em Supabase/Postgres com troca por versão (CAS) e ledger encadeado; troca MANUAL e auditada entre DO e Supabase (nunca dois estados graváveis ao mesmo tempo); falha de ambos ⇒ LOCKDOWN.
+2. **Camada multi-provedor de IA** com Claude como principal e queda automática em cadeia quando faltar crédito/limite (HTTP 400 "credit balance", 402, 429, 5xx): Claude → Gemini → Cloudflare Workers AI → Groq → OpenRouter (`:free`) → DeepSeek. Ordem editável pelo dono.
+   - Chaves só no cofre (aba Conexões), nunca no chat; Workers AI usa a própria conta Cloudflare (sem chave nova).
+   - Provedores no formato OpenAI-compatível compartilham um adaptador; Claude mantém o seu.
+   - Tetos diário/mensal por provedor; uso contabilizado por provedor.
+   - Ações de risco (credenciais, código, comandos) continuam exigindo aprovação do dono, independentemente do modelo; modelos gratuitos pequenos têm as ferramentas de escrita desabilitadas por padrão.
+   - Aviso de privacidade: camadas gratuitas podem usar prompts para treino; segredos já são redigidos antes do envio.
+3. Vigia automático.
+4. Aprovação pelo celular.
+5. Criação automática de projeto Supabase.
