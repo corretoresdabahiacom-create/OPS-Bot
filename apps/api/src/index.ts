@@ -3,12 +3,13 @@ import { DEFAULT_LLM, evaluate, hmacHex, redact, safeEqual, seal, sha256, transi
 import { LEA_POLICY_JSON, LEA_POLICY_SHA, LEA_SCRIPT, LEA_SCRIPT_SHA } from './lea-files';
 import { rootOk, validateLeaJob, type LeaJob } from '@uob/security';
 import { KvStore, PgStore, SEVERITY, SovereignCore, SovereignDO, type PgCall, dispatch, type LeaDeviceRec, type LeaJobRec, type SovOp, type SovRecord } from './sovereign';
+import { allowedEndpoint, generateVapid, sendTickle, type PushSub, type VapidKeys } from './push';
 import { FAIL_DISABLE, FAIL_PAUSE, WINDOW_MS, assess, hardenOnly } from './watchdog';
 export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, type Ports } from './tools';
-import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
+import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 
 export interface KV {
   get(key: string): Promise<string | null>;
@@ -276,7 +277,23 @@ async function engineDeps(env: Env, fetcher: typeof fetch): Promise<Deps> {
 async function runTask(env: Env, fetcher: typeof fetch, task: Task, ctx: Ctx | null): Promise<Task> {
   await tick(task, await engineDeps(env, fetcher));
   if (ctx) { for (const a of task.pendingAudit.splice(0)) await auditApi(env, ctx, fetcher, a.action, a.resource, a.result); await saveTask(env)(task); }
+  const fresh = task.steps.filter((s) => s.status === 'awaiting_approval' && !(task.notified ?? []).includes(s.id)).map((s) => s.id);
+  if (fresh.length) { task.notified = [...(task.notified ?? []), ...fresh]; await saveTask(env)(task); await notifyOwner(env, fetcher); }
   return task;
+}
+/* ── Aviso no celular (Web Push sem carga): o aparelho só recebe "há algo aguardando"; aprovar exige abrir o painel e passar pelo login + MFA. ── */
+const pushSubs = (env: Env) => getConfig<PushSub[]>(env, 'push', []);
+async function vapid(env: Env): Promise<VapidKeys> {
+  const sealed = await env.VAULT.get('secret:vapid'); const pub = await env.VAULT.get('config:vapidpub');
+  if (sealed && pub) return { publicKey: pub, privateJwk: JSON.parse(await unseal(sealed, requireVault(env), 'vapid')) as JsonWebKey };
+  const k = await generateVapid(); await env.VAULT.put('secret:vapid', await seal(JSON.stringify(k.privateJwk), requireVault(env), 'vapid')); await env.VAULT.put('config:vapidpub', k.publicKey); return k;
+}
+async function notifyOwner(env: Env, fetcher: typeof fetch): Promise<void> {
+  try {
+    const subs = await pushSubs(env); if (!subs.length) return; const k = await vapid(env); const keep: PushSub[] = [];
+    for (const s of subs) if ((await sendTickle(fetcher, k, s, env.PUBLIC_URL || 'https://ops-bot.corretoresdabahia-com.workers.dev')) !== 'gone') keep.push(s);
+    if (keep.length !== subs.length) await env.VAULT.put('config:push', JSON.stringify(keep));
+  } catch { /* aviso é best-effort; nunca derruba a tarefa */ }
 }
 const assertActive = async (env: Env) => { const st = await getState(env); if (st !== 'ACTIVE') throw new HttpError(423, `Sistema em ${st}: nenhuma nova tarefa ou operação autônoma é aceita. Só o proprietário reativa (Controle Soberano).`); };
 /** Verificação de integridade exigida para reativar: Constituição íntegra e cadeia de auditoria do banco sem adulteração. */
@@ -480,7 +497,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
-    if (/^\/api\/(llm|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (/^\/api\/(llm|watchdog|push|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -541,6 +558,30 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
 
     if (pathname === '/api/supabase/suggest' && m === 'GET') {
       return json({ account: pickAccountForNewProject(await listAccounts(env), new URL(req.url).searchParams.get('preferred') ?? undefined) });
+    }
+
+    /* Criação automática de projeto Supabase: só o dono (MFA) confirma; respeita o limite de vagas da conta; a senha do banco é aleatória e fica só no cofre. */
+    if (pathname === '/api/supabase/projects' && m === 'POST') {
+      await assertActive(env);
+      const b = await body<{ name?: string; region?: string; accountId?: string; organizationId?: string; confirm?: boolean }>(req);
+      if (b.confirm !== true) throw new HttpError(400, 'Confirmação explícita do proprietário necessária (confirm: true).');
+      const name = String(b.name ?? '').trim();
+      if (!/^[\w .-]{3,60}$/.test(name)) throw new HttpError(400, 'Nome inválido (3 a 60 caracteres: letras, números, espaço, ponto, hífen).');
+      const region = String(b.region ?? 'sa-east-1'); if (!/^[a-z]{2}-[a-z]+-\d$/.test(region)) throw new HttpError(400, 'Região inválida.');
+      const accounts = await listAccounts(env);
+      const pick = b.accountId ? accounts.find((a) => a.id === b.accountId && a.status === 'active') ?? null : pickAccountForNewProject(accounts);
+      if (!pick) throw new HttpError(409, 'Nenhuma conta Supabase ativa disponível.');
+      const acc = await refresh(env, pick, fetcher); // contagem ao vivo, não a em cache
+      if (freeSlots(acc) < 1) throw new HttpError(409, `A conta "${acc.label}" está no limite (${acc.projectCount}/${acc.projectLimit}). Pause ou remova um projeto, ou conecte outra conta.`);
+      const api = await client(env, acc.id, fetcher);
+      const orgs = await safeOrganizations(api); const org = b.organizationId ? orgs.find((o) => o.id === b.organizationId) : orgs[0];
+      if (!org) throw new HttpError(409, 'Nenhuma organização acessível por esse token.');
+      const raw = crypto.getRandomValues(new Uint8Array(24)); const dbPass = btoa(String.fromCharCode(...raw)).replace(/[+/=]/g, 'x');
+      const created = await api.createProject({ name, organizationId: org.id, region, dbPass });
+      await env.VAULT.put(`secret:dbpass:${created.ref}`, await seal(dbPass, requireVault(env), `dbpass:${created.ref}`));
+      await refresh(env, acc, fetcher).catch(() => undefined);
+      await aud('supabase.project.create', `${acc.label}/${created.ref} (${region})`);
+      return json({ ref: created.ref, name: created.name, status: created.status, account: acc.label }, 201);
     }
 
     if (pathname === '/api/bindings' && m === 'GET') return json(await readAll<ProjectBinding>(env, 'binding:'));
@@ -747,6 +788,15 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       if (meta) await env.VAULT.put(`config:bsess:${bs[1]}`, JSON.stringify({ ...meta, status: 'revoked' }));
       await env.VAULT.delete(`secret:bsess:${bs[1]}`); await aud('browser.session.revoke', bs[1]!); return json({ ok: true });
     }
+    if (pathname === '/api/push/key' && m === 'GET') return json({ publicKey: (await vapid(env)).publicKey, devices: (await pushSubs(env)).length });
+    if (pathname === '/api/push/subscribe' && m === 'POST') {
+      const b = await body<{ endpoint?: string }>(req); const endpoint = String(b.endpoint ?? '');
+      if (!allowedEndpoint(endpoint)) throw new HttpError(400, 'Endpoint de push não permitido.');
+      const subs = (await pushSubs(env)).filter((x) => x.endpoint !== endpoint); subs.push({ endpoint, at: Date.now() });
+      await env.VAULT.put('config:push', JSON.stringify(subs.slice(-5))); await aud('push.subscribe', new URL(endpoint).hostname);
+      return json({ ok: true, devices: Math.min(subs.length, 5) }, 201);
+    }
+    if (pathname === '/api/push/subscribe' && m === 'DELETE') { await env.VAULT.put('config:push', '[]'); await aud('push.clear', 'todos'); return json({ ok: true }); }
     if (pathname === '/api/watchdog' && m === 'GET') { await requireOwner(req, env, fetcher); return json({ last: await getConfig(env, 'watchdog', null), rules: { falhasPausa: FAIL_PAUSE, falhasDesativa: FAIL_DISABLE, janelaMin: WINDOW_MS / 60000 } }); }
     if (pathname === '/api/llm/status' && m === 'GET') { // quem está conectado, ordem da cadeia e quem respondeu por último (nenhuma chave sai daqui)
       const llm = await getLlm(env); const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');

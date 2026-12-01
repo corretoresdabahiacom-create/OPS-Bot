@@ -15,7 +15,7 @@ const GH_TOKEN = 'ghp_' + 'z'.repeat(36);
 
 const mint = (iat?: number) => `h.${btoa(JSON.stringify({ aal: 'aal2', ...(iat ? { iat } : {}) })).replace(/=+$/, '')}.s`;
 function world(opts: { legacy?: boolean } = {}) {
-  __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const prov: Record<string, string> = {}; const provCalls: string[] = []; let aiMode = 'off';
+  __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const pushCalls: string[] = []; const sbCreated: { name: string; organization_id: string; region: string; db_pass: string }[] = []; let sbProjects: { id: string; name: string; region: string; status: string; organization_id: string }[] = []; const prov: Record<string, string> = {}; const provCalls: string[] = []; let aiMode = 'off';
   const env: Env = { SELF_REPO: 'dono/app', ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
   const core = new SovereignCore(new MapStore());
   let doDown = false, pgDown = false, keyHash = ''; let provisionAllowed = true; const rpc = fakeRpc();
@@ -36,6 +36,10 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.startsWith('https://api.anthropic.com/v1/messages')) provCalls.push('anthropic');
     if (url.startsWith('https://api.anthropic.com/v1/messages') && llmDown) return new Response('{}', { status: 500 });
     if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
+    if (url.startsWith('https://fcm.googleapis.com/')) { pushCalls.push(String(init?.body ?? '')); return new Response(null, { status: 201 }); }
+    if (url.startsWith('https://api.supabase.com/v1/organizations')) return new Response(JSON.stringify([{ id: 'org-1', name: 'Minha Org' }]));
+    if (url === 'https://api.supabase.com/v1/projects' && init?.method === 'POST') { sbCreated.push(JSON.parse(String(init.body))); return new Response(JSON.stringify({ id: 'newref123', name: JSON.parse(String(init.body)).name, status: 'COMING_UP' }), { status: 201 }); }
+    if (url === 'https://api.supabase.com/v1/projects') return new Response(JSON.stringify(sbProjects));
     if (url.startsWith('https://auth.test/auth/v1/logout')) { logouts.push(url); return new Response(null, { status: 204 }); }
     if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}');
     if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify([{ role: 'owner', org_id: 'org1' }]));
@@ -47,7 +51,7 @@ function world(opts: { legacy?: boolean } = {}) {
   };
   const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
   const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${tok}` } }), env, f);
-  return { setClaudeCredit: (v: boolean) => { claudeCredit = v; }, prov, provCalls, setAi: (m: string) => { aiMode = m; if (m === 'ok') env.AI = { run: async () => ({ response: '{"reply":"ok via workers-ai","plan":null}', usage: { prompt_tokens: 3, completion_tokens: 3 } }) }; if (m === 'fail') env.AI = { run: async () => { throw new Error('neurons quota exceeded'); } }; }, setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
+  return { pushCalls, sbCreated, setSb: (n: number) => { sbProjects = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `p${i}`, region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'org-1' })); }, setClaudeCredit: (v: boolean) => { claudeCredit = v; }, prov, provCalls, setAi: (m: string) => { aiMode = m; if (m === 'ok') env.AI = { run: async () => ({ response: '{"reply":"ok via workers-ai","plan":null}', usage: { prompt_tokens: 3, completion_tokens: 3 } }) }; if (m === 'fail') env.AI = { run: async () => { throw new Error('neurons quota exceeded'); } }; }, setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
     await kv.put('secret:conn:c1', await seal(GH_TOKEN, KEY, 'c1'));
     await kv.put('meta:conn:c1', JSON.stringify({ id: 'c1', provider: 'github', label: 'gh', status: 'active', details: [], warnings: [], lastCheckedAt: 1 }));
   } };
@@ -861,5 +865,73 @@ describe('Vigia (watchdog)', () => {
     expect(hardenOnly('DISABLED', 'PAUSED')).toBeNull();
     expect(hardenOnly('PAUSED', 'PAUSED')).toBeNull();
     expect(hardenOnly('EMERGENCY_LOCKDOWN', 'ACTIVE')).toBeNull();
+  });
+});
+
+describe('Criação automática de projeto Supabase (14.4)', () => {
+  const PAT = 'sbp_' + 'a'.repeat(40);
+  const setup = async (used: number) => { const w = world(); await w.ready(); w.setSb(used); const r = await w.post('/api/supabase/accounts', { label: 'conta', token: PAT, projectLimit: 2 }); expect(r.status).toBe(201); return w; };
+  it('exige confirmação explícita e nome válido', async () => {
+    const w = await setup(0);
+    expect((await w.post('/api/supabase/projects', { name: 'novo-projeto' })).status).toBe(400);
+    expect((await w.post('/api/supabase/projects', { name: '../x', confirm: true })).status).toBe(400);
+    expect(w.sbCreated.length).toBe(0);
+  });
+  it('cria com vaga: senha aleatória só no cofre, nunca na resposta', async () => {
+    const w = await setup(1);
+    const r = await w.post('/api/supabase/projects', { name: 'novo-projeto', confirm: true }); expect(r.status).toBe(201);
+    const txt = await r.text(); expect(txt).toContain('newref123');
+    expect(w.sbCreated.length).toBe(1); const pass = w.sbCreated[0]!.db_pass; expect(pass.length).toBeGreaterThanOrEqual(24);
+    expect(txt).not.toContain(pass);
+    const raw = await w.kv.get('secret:dbpass:newref123'); expect(raw).toBeTruthy(); expect(raw).not.toContain(pass); // cifrada
+  });
+  it('sem vaga (limite da conta): recusa e NÃO chama a criação', async () => {
+    const w = await setup(2);
+    const r = await w.post('/api/supabase/projects', { name: 'novo-projeto', confirm: true }); expect(r.status).toBe(409);
+    expect(w.sbCreated.length).toBe(0);
+  });
+  it('sistema pausado: não cria', async () => {
+    const w = await setup(0); expect((await w.post('/api/system/state', { state: 'PAUSED' })).status).toBe(200);
+    expect((await w.post('/api/supabase/projects', { name: 'novo-projeto', confirm: true })).status).toBe(423);
+    expect(w.sbCreated.length).toBe(0);
+  });
+});
+
+import { allowedEndpoint, generateVapid, vapidJwt, sendTickle } from '../../../apps/api/src/push';
+describe('Aviso no celular (14.3)', () => {
+  it('endpoint: só https e só serviços de push conhecidos (anti-SSRF)', () => {
+    expect(allowedEndpoint('https://fcm.googleapis.com/fcm/send/abc')).toBe(true);
+    expect(allowedEndpoint('https://web.push.apple.com/x')).toBe(true);
+    for (const u of ['http://fcm.googleapis.com/x', 'https://evil.com/x', 'https://fcm.googleapis.com.evil.com/x', 'https://169.254.169.254/x', 'https://u:p@fcm.googleapis.com/x', 'nada']) expect(allowedEndpoint(u)).toBe(false);
+  });
+  it('JWT VAPID tem assinatura ES256 válida e audiência correta', async () => {
+    const k = await generateVapid(); const jwt = await vapidJwt(k, 'https://fcm.googleapis.com/fcm/send/abc', 'https://x.test', 1000);
+    const [h, p, sig] = jwt.split('.') as [string, string, string]; const un = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+    expect(JSON.parse(new TextDecoder().decode(un(p)))).toMatchObject({ aud: 'https://fcm.googleapis.com', sub: 'https://x.test', exp: 1000 + 43200 });
+    const pub = await crypto.subtle.importKey('raw', un(k.publicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, un(sig), new TextEncoder().encode(`${h}.${p}`))).toBe(true);
+  });
+  it('aviso sai sem corpo e sem dado; 410 marca o aparelho para remoção', async () => {
+    const k = await generateVapid(); let init: RequestInit | undefined;
+    const ok = (async (_u: unknown, i?: RequestInit) => { init = i; return new Response(null, { status: 201 }); }) as unknown as typeof fetch;
+    expect(await sendTickle(ok, k, { endpoint: 'https://fcm.googleapis.com/x', at: 1 }, 'https://x.test')).toBe('ok'); expect(init!.body).toBeUndefined();
+    const gone = (async () => new Response(null, { status: 410 })) as unknown as typeof fetch;
+    expect(await sendTickle(gone, k, { endpoint: 'https://fcm.googleapis.com/x', at: 1 }, 'https://x.test')).toBe('gone');
+    expect(await sendTickle(ok, k, { endpoint: 'https://evil.com/x', at: 1 }, 'https://x.test')).toBe('gone');
+  });
+  it('tarefa que passa a aguardar aprovação dispara UM aviso vazio; reexecutar não repete', async () => {
+    const w = world(); await w.ready();
+    await w.post('/api/push/subscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+    const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string; state: string };
+    expect(t.state).toBe('awaiting_approval'); expect(w.pushCalls).toEqual(['']);
+    await resume(w.env, w.f); expect(w.pushCalls.length).toBe(1);
+  });
+  it('API: inscreve só endpoint permitido; chave pública é servida; limpar zera', async () => {
+    const w = world(); await w.ready();
+    expect((await w.post('/api/push/subscribe', { endpoint: 'https://evil.com/x' })).status).toBe(400);
+    expect((await w.post('/api/push/subscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' })).status).toBe(201);
+    const key = (await (await w.get('/api/push/key')).json()) as { publicKey: string; devices: number }; expect(key.devices).toBe(1); expect(key.publicKey.length).toBeGreaterThan(60);
+    expect(await w.kv.get('secret:vapid')).not.toContain('"d"'); // chave privada cifrada no cofre
+    expect((await handle(new Request('https://x/api/push/key'), w.env, w.f)).status).toBe(401);
   });
 });

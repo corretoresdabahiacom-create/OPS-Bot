@@ -102,3 +102,7 @@ Ordem definida pelo dono em 2026-12-01:
 ## Fase 14 — Item 2 implementado: vigia (watchdog)
 - Cron (*/5) avalia sinais sem custo extra de KV: hash da Constituição e falhas de tarefas em 15 min (≥5 ⇒ PAUSED, ≥15 ⇒ DISABLED, Constituição divergente ⇒ EMERGENCY_LOCKDOWN).
 - Só endurece (`restrict`, ator `watchdog`, auditado); nunca reativa — reativar é exclusivo do dono. Grava `config:watchdog` apenas quando age. `GET /api/watchdog` (dono).
+
+## Fase 14 — Itens 3 e 4 implementados
+**14.3 Aviso no celular.** Web Push VAPID (ES256) *sem carga*: o aviso não leva dado algum; aprovar continua exigindo login + MFA (aal2) no painel. Chave VAPID privada cifrada no cofre; endpoints restritos a serviços de push conhecidos (anti-SSRF); aparelhos que cancelam (404/410) são removidos; no máx. 5. Dispara 1× quando um passo entra em `awaiting_approval`. UI: Configurações → "Celular e novos projetos". Service worker: `apps/web/public/sw.js`.
+**14.4 Projeto Supabase automático.** `POST /api/supabase/projects` (dono + MFA, sistema ACTIVE, `confirm:true`): conta escolhida com vaga (contagem ao vivo; recusa 409 no limite), senha do banco aleatória só no cofre (`secret:dbpass:<ref>`), nunca devolvida; auditado. Não existe ferramenta autônoma para isso: só o dono cria.

@@ -52,6 +52,17 @@ export class SupabaseManagement {
     const list = await this.get<{ id: string; name: string; region: string; status: string; organization_id: string }[]>('/v1/projects');
     return list.map((p) => ({ ref: p.id, name: p.name, region: p.region, status: p.status, organizationId: p.organization_id }));
   }
+  /** Cria um projeto. A senha do banco é gerada pelo chamador e nunca volta nesta resposta. */
+  async createProject(a: { name: string; organizationId: string; region: string; dbPass: string }): Promise<{ ref: string; name: string; status: string }> {
+    const r = await this.fetcher(`${SUPABASE_API}/v1/projects`, {
+      method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json', 'user-agent': 'uob-bot/1.0' },
+      body: JSON.stringify({ name: a.name, organization_id: a.organizationId, region: a.region, db_pass: a.dbPass }),
+    });
+    if (r.status === 401 || r.status === 403) throw await denied(r);
+    if (!r.ok) throw new Error(`Supabase recusou criar o projeto (${r.status}): ${(await r.text()).slice(0, 300)}`);
+    const j = (await r.json()) as { id: string; name: string; status: string };
+    return { ref: j.id, name: j.name, status: j.status };
+  }
   async query(ref: string, sql: string): Promise<Record<string, unknown>[]> {
     const r = await this.fetcher(`${SUPABASE_API}/v1/projects/${encodeURIComponent(ref)}/database/query`, {
       method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json', 'user-agent': 'uob-bot/1.0' }, body: JSON.stringify({ query: sql }),
