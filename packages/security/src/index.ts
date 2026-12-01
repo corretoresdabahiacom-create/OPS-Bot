@@ -210,8 +210,11 @@ export function safeEqual(a: string, b: string): boolean {
 /* ───────── Política configurável pelo proprietário (validação) ───────── */
 export const ALL_KINDS: OperationKind[] = ['read', 'analyze', 'logs.read', 'file.write', 'code.change', 'deps.install', 'branch.create', 'test.run', 'migration.create', 'dns.change', 'secret.write', 'config.prod', 'migration.apply', 'permission.change', 'deploy', 'database.delete', 'repo.delete', 'backup.delete', 'service.shutdown', 'ownership.change', 'billing.purchase', 'billing.limit', 'command.exec', ...SOVEREIGN_KINDS];
 export const LLM_MODELS = ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'];
-export interface LlmConfig { enabled: boolean; model: string; dailyCap: number; monthlyTokenCap: number }
-export const DEFAULT_LLM: LlmConfig = { enabled: true, model: 'claude-sonnet-5-5', dailyCap: 200, monthlyTokenCap: 2_000_000 };
+export const LLM_PROVIDER_IDS = ['anthropic', 'gemini', 'workers-ai', 'groq', 'openrouter', 'deepseek'] as const;
+export type LlmProviderId = (typeof LLM_PROVIDER_IDS)[number];
+/** chain: ordem de tentativa (Claude primeiro). models: modelo por provedor reserva. writeProviders: quem pode propor planos com escrita (modelos gratuitos pequenos só leem). */
+export interface LlmConfig { enabled: boolean; model: string; dailyCap: number; monthlyTokenCap: number; chain: LlmProviderId[]; models: Partial<Record<LlmProviderId, string>>; writeProviders: LlmProviderId[] }
+export const DEFAULT_LLM: LlmConfig = { enabled: true, model: 'claude-sonnet-5-5', dailyCap: 200, monthlyTokenCap: 2_000_000, chain: ['anthropic', 'gemini', 'workers-ai', 'groq', 'openrouter', 'deepseek'], models: {}, writeProviders: ['anthropic', 'gemini', 'deepseek'] };
 /** Valida regras vindas do painel. Regras "allow" nunca cobrem operações soberanas. */
 export function validateRules(rules: unknown): { ok: true; rules: PolicyRule[] } | { ok: false; error: string } {
   if (!Array.isArray(rules) || rules.length > 50) return { ok: false, error: 'Até 50 regras.' };
@@ -235,6 +238,10 @@ export function validateLlm(c: Partial<LlmConfig>, cur: LlmConfig): { ok: true; 
   if (!LLM_MODELS.includes(n.model)) return { ok: false, error: `Modelo não permitido. Opções: ${LLM_MODELS.join(', ')}` };
   if (!Number.isInteger(n.dailyCap) || n.dailyCap < 0 || n.dailyCap > 5000) return { ok: false, error: 'Limite diário inválido (0 a 5000).' };
   if (!Number.isInteger(n.monthlyTokenCap) || n.monthlyTokenCap < 0 || n.monthlyTokenCap > 100_000_000) return { ok: false, error: 'Limite mensal de tokens inválido.' };
+  const okList = (l: unknown, max: number) => Array.isArray(l) && l.length <= max && new Set(l).size === l.length && l.every((x) => (LLM_PROVIDER_IDS as readonly string[]).includes(x as string));
+  if (!okList(n.chain, 6)) return { ok: false, error: 'Cadeia de provedores inválida (sem repetição; opções: ' + LLM_PROVIDER_IDS.join(', ') + ').' };
+  if (!okList(n.writeProviders, 6)) return { ok: false, error: 'Lista de provedores com escrita inválida.' };
+  if (!n.models || typeof n.models !== 'object' || Object.entries(n.models).some(([k, v]) => !(LLM_PROVIDER_IDS as readonly string[]).includes(k) || typeof v !== 'string' || !/^[\w@./:+-]{1,100}$/.test(v))) return { ok: false, error: 'Modelos inválidos (use o id exato do provedor).' };
   return { ok: true, llm: n };
 }
 

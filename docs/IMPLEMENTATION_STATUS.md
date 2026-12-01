@@ -91,3 +91,10 @@ Ordem definida pelo dono em 2026-12-01:
 - Testes: 187 (inclui Postgres real: RLS, privilégios, chave errada/ausente, limites, 8 corridas simultâneas ⇒ 1 vencedor). 5 mutações da troca detectadas.
 - Aplicação: aba Conexões → Assistente do banco → migration 0005; depois Controle Soberano → Armazenamento → "Preparar substituto".
 - Limite honesto: a revisão de advisors/RLS no projeto Supabase REAL não foi possível daqui (a conexão MCP desta sessão só enxerga o projeto ClinicFlow, que não foi tocado). A revisão foi feita no Postgres local com as mesmas migrations; rode o Security Advisor no painel do Supabase após aplicar a 0005.
+
+## Fase 14 — Item 1 implementado: IA em cadeia
+- Ordem padrão: Claude → Gemini → Cloudflare Workers AI → Groq → OpenRouter → DeepSeek. Sem crédito/limite/chave, cai para o próximo (cooldown 10 min p/ crédito/auth, 60 s p/ rate limit).
+- Chaves entram só por `POST /api/connections/<provedor>` (validadas e seladas no cofre AES-256-GCM); nunca voltam ao navegador. Workers AI usa o binding `[ai]` (sem chave).
+- `llm.writeProviders`: provedores fora da lista só podem propor passos de leitura/análise; toda escrita continua exigindo aprovação do dono.
+- `GET /api/llm/status` (cadeia, conexão, pausas, último provedor). UI: Configurações → "IA em cadeia".
+- Pendentes: 14.2 watchdog, 14.3 aprovação pelo celular, 14.4 criação automática de projeto Supabase.

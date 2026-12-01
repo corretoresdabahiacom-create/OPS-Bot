@@ -29,6 +29,10 @@ binding = "VAULT"
 crons = ["*/5 * * * *"]
 
 # Estado soberano ATÔMICO (o KV não é transacional): Durable Object com armazenamento SQLite.
+# Reserva gratuita de IA (cota diária da própria conta Cloudflare); usada só quando o Claude falha.
+[ai]
+binding = "AI"
+
 [[durable_objects.bindings]]
 name = "STATE"
 class_name = "SovereignDO"

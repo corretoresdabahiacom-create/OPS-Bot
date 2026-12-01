@@ -1,6 +1,6 @@
 import { SovereignCore, MapStore, dispatch, type SovOp } from '../../../apps/api/src/sovereign';
 import { describe, expect, it } from 'vitest';
-import { handle, resume, type Env, type KV } from '../../../apps/api/src/index';
+import { __resetLlmState, handle, resume, type Env, type KV } from '../../../apps/api/src/index';
 import { seal, sha256 } from '@uob/security';
 import { fakeRpc } from './helpers/fake-rpc';
 
@@ -15,7 +15,7 @@ const GH_TOKEN = 'ghp_' + 'z'.repeat(36);
 
 const mint = (iat?: number) => `h.${btoa(JSON.stringify({ aal: 'aal2', ...(iat ? { iat } : {}) })).replace(/=+$/, '')}.s`;
 function world(opts: { legacy?: boolean } = {}) {
-  const kv = memKV(); let tok = OWNER; const logouts: string[] = [];
+  __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const prov: Record<string, string> = {}; const provCalls: string[] = []; let aiMode = 'off';
   const env: Env = { SELF_REPO: 'dono/app', ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
   const core = new SovereignCore(new MapStore());
   let doDown = false, pgDown = false, keyHash = ''; let provisionAllowed = true; const rpc = fakeRpc();
@@ -30,6 +30,10 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.includes('/rpc/sov_provision')) { if (!provisionAllowed) return new Response('{}', { status: 403 }); keyHash = JSON.parse(String(init!.body)).p_hash; return new Response('true'); }
     if (url.includes('/rpc/sov_rpc')) { const b = JSON.parse(String(init!.body)); if (pgDown) return new Response('{}', { status: 503 }); if (!keyHash || (await sha256(b.p_key)) !== keyHash) return new Response('{"message":"denied"}', { status: 400 }); return new Response(JSON.stringify(await rpc.call(b.p_op, b.p_args))); }
     if (url.includes('/rpc/audit_verify')) return new Response(JSON.stringify([{ ok: chainOk, total: 3, broken_seq: chainOk ? null : 2 }]));
+    if (/generativelanguage\.googleapis\.com|api\.groq\.com|openrouter\.ai|api\.deepseek\.com/.test(url) && method === 'GET') return new Response('{}');
+    if (url.endsWith('/chat/completions')) { const host = new URL(url).host; provCalls.push(host); const md = prov[host] ?? 'ok'; if (md === 'credit') return new Response(JSON.stringify({ error: { message: 'Insufficient Balance' } }), { status: 402 }); if (md === 'down') return new Response('{}', { status: 503 }); return new Response(JSON.stringify({ choices: [{ message: { content: llm.shift() ?? '{"reply":"ok via reserva","plan":null}' } }], usage: { prompt_tokens: 5, completion_tokens: 5 } })); }
+    if (url.startsWith('https://api.anthropic.com/v1/messages') && claudeCredit) { provCalls.push('anthropic'); return new Response(JSON.stringify({ error: { message: 'Your credit balance is too low to access the Anthropic API.' } }), { status: 400 }); }
+    if (url.startsWith('https://api.anthropic.com/v1/messages')) provCalls.push('anthropic');
     if (url.startsWith('https://api.anthropic.com/v1/messages') && llmDown) return new Response('{}', { status: 500 });
     if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
     if (url.startsWith('https://auth.test/auth/v1/logout')) { logouts.push(url); return new Response(null, { status: 204 }); }
@@ -43,7 +47,7 @@ function world(opts: { legacy?: boolean } = {}) {
   };
   const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
   const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${tok}` } }), env, f);
-  return { setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
+  return { setClaudeCredit: (v: boolean) => { claudeCredit = v; }, prov, provCalls, setAi: (m: string) => { aiMode = m; if (m === 'ok') env.AI = { run: async () => ({ response: '{"reply":"ok via workers-ai","plan":null}', usage: { prompt_tokens: 3, completion_tokens: 3 } }) }; if (m === 'fail') env.AI = { run: async () => { throw new Error('neurons quota exceeded'); } }; }, setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
     await kv.put('secret:conn:c1', await seal(GH_TOKEN, KEY, 'c1'));
     await kv.put('meta:conn:c1', JSON.stringify({ id: 'c1', provider: 'github', label: 'gh', status: 'active', details: [], warnings: [], lastCheckedAt: 1 }));
   } };
@@ -366,7 +370,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
   it('10. o desligamento funciona com orquestrador/Claude API fora do ar, sem chave e com falha de chat', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     w.setLlmDown(true);
-    expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(400); // a IA falhou…
+    expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(503); // a IA falhou (todas as da cadeia)…
     expect(((await (await w.post('/api/system/state', { state: 'DISABLED' })).json()) as { state: string }).state).toBe('DISABLED'); w.relogin(); // …e o kill switch segue
     await w.post('/api/policy', { llm: { enabled: false } }); // desativar a Claude não derruba o núcleo
     await w.post('/api/system/state', { state: 'ACTIVE' });
@@ -786,5 +790,57 @@ describe('COTA DO KV (plano gratuito: ~1.000 list()/dia)', () => {
     w.kv.store.set('idx:task:', '[]'); // índice corrompido/perdido
     const { resume } = await import('../../../apps/api/src/index'); await resume(w.env as never); // minuto UTC < 5 ou não: não pode quebrar
     expect(idx.length).toBeGreaterThan(0);
+  });
+});
+
+describe('IA em cadeia (Claude → reservas)', () => {
+  const GEM = 'AIza' + 'a'.repeat(35), GROQ = 'gsk_' + 'b'.repeat(40), OR = 'sk-or-' + 'c'.repeat(30), DS = 'sk-' + 'd'.repeat(32);
+  const KA = 'sk-ant-' + 'a'.repeat(30);
+  const connect = async (w: ReturnType<typeof world>, p: string, k: string) => expect((await w.post(`/api/connections/${p}`, { token: k })).status).toBe(201);
+  const chat = async (w: ReturnType<typeof world>, message = 'oi') => w.post('/api/chat', { message });
+  it('Claude sem crédito ⇒ cai para o Gemini e responde; depois o Claude fica em pausa (não é martelado)', async () => {
+    const w = world(); await w.ready(); await connect(w, 'anthropic', KA); await connect(w, 'gemini', GEM); w.setClaudeCredit(true);
+    const r = (await (await chat(w)).json()) as { reply: string }; expect(r.reply).toContain('ok via reserva'); expect(r.reply).toContain('gemini');
+    expect(w.provCalls).toEqual(['anthropic', 'generativelanguage.googleapis.com']);
+    await chat(w); expect(w.provCalls.filter((x) => x === 'anthropic').length).toBe(1); // pausa de 10 min
+  });
+  it('provedor não conectado é pulado; Workers AI (sem chave) assume quando os outros faltam', async () => {
+    const w = world(); await w.ready(); await connect(w, 'anthropic', KA); w.setClaudeCredit(true); w.setAi('ok');
+    const r = (await (await chat(w)).json()) as { reply: string }; expect(r.reply).toContain('workers-ai');
+  });
+  it('cadeia inteira falha ⇒ 503 com o motivo de cada um e SEM vazar chaves', async () => {
+    const w = world(); await w.ready(); await connect(w, 'anthropic', KA); await connect(w, 'gemini', GEM); await connect(w, 'groq', GROQ); w.setClaudeCredit(true); w.prov['generativelanguage.googleapis.com'] = 'down'; w.prov['api.groq.com'] = 'credit'; w.setAi('fail');
+    const r = await chat(w); expect(r.status).toBe(503); const t = await r.text();
+    expect(t).toContain('anthropic'); expect(t).toContain('gemini'); expect(t).toContain('groq'); expect(t).toContain('workers-ai');
+    for (const k of [KA, GEM, GROQ]) expect(t).not.toContain(k);
+  });
+  it('ordem da cadeia é do dono: DeepSeek primeiro ⇒ Claude nem é chamado', async () => {
+    const w = world(); await w.ready(); await connect(w, 'anthropic', KA); await connect(w, 'deepseek', DS);
+    expect((await w.post('/api/policy', { llm: { chain: ['deepseek', 'anthropic'] } })).status).toBe(200);
+    await chat(w); expect(w.provCalls).toEqual(['api.deepseek.com']);
+  });
+  it('validação da cadeia: duplicada, provedor desconhecido e modelo com caracteres perigosos são recusados', async () => {
+    const w = world(); await w.ready();
+    for (const llm of [{ chain: ['anthropic', 'anthropic'] }, { chain: ['gpt-x'] }, { writeProviders: ['x'] }, { models: { groq: 'a b; rm -rf' } }, { models: { nope: 'x' } }]) expect((await w.post('/api/policy', { llm })).status).toBe(400);
+  });
+  it('provedor SEM permissão de escrita (ex.: Groq) só propõe leitura; plano com escrita é recusado', async () => {
+    const w = world(); await w.ready(); await connect(w, 'groq', GROQ); await w.post('/api/policy', { llm: { chain: ['groq'] } });
+    w.llm.push(JSON.stringify({ reply: 'criando', plan: { title: 't', steps: [{ id: 'b', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/x' } }] } }), JSON.stringify({ reply: 'criando', plan: { title: 't', steps: [{ id: 'b', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/x' } }] } }));
+    const r = (await (await chat(w, 'crie a branch')).json()) as { task: unknown; reply: string }; expect(r.task).toBeNull(); expect(r.reply).toContain('só pode propor leitura');
+    await w.post('/api/policy', { llm: { writeProviders: ['groq'] } }); // dono libera
+    w.llm.push(JSON.stringify({ reply: 'criando', plan: { title: 't', steps: [{ id: 'b', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/x' } }] } }));
+    expect(((await (await chat(w, 'crie a branch')).json()) as { task: unknown }).task).not.toBeNull();
+  });
+  it('kill switch: PAUSED/DISABLED/LOCKDOWN ⇒ 423 e NENHUM provedor é chamado (nem Workers AI)', async () => {
+    const w = world(); await w.ready(); await connect(w, 'anthropic', KA); await connect(w, 'gemini', GEM); w.setAi('ok'); await w.post('/api/system/state', { state: 'PAUSED' });
+    const base = w.provCalls.length; expect((await chat(w)).status).toBe(423); expect(w.provCalls.length).toBe(base);
+  });
+  it('chaves: formato validado, cifradas no cofre e nunca devolvidas; status não vaza nada', async () => {
+    const w = world(); await w.ready();
+    for (const [p, bad] of [['gemini', 'x'.repeat(40)], ['groq', 'gsk_curta'], ['openrouter', 'sk-ant-' + 'a'.repeat(30)], ['deepseek', 'AIza' + 'a'.repeat(35)]] as const) expect((await w.post(`/api/connections/${p}`, { token: bad })).status).toBe(400);
+    await connect(w, 'gemini', GEM); await connect(w, 'openrouter', OR);
+    expect([...w.kv.store.values()].join('\n')).not.toContain(GEM); expect([...w.kv.store.values()].join('\n')).not.toContain(OR);
+    const st = JSON.stringify(await (await w.get('/api/llm/status')).json()); expect(st).not.toContain(GEM); expect(st).toContain('"workers-ai"');
+    expect(JSON.stringify(await (await w.get('/api/connections')).json())).not.toContain(GEM);
   });
 });
