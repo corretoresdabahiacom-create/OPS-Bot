@@ -36,7 +36,7 @@ npx wrangler dev                   # http://localhost:8787
 Dê dois cliques em `iniciar.bat`: atualiza o bot a partir do GitHub (preservando `.env.local` e `.dev.vars`), instala dependências e abre o painel.
 
 ## LEA, break-glass, auditor e login assistido
-- **LEA (Windows)**: na aba *Executor Local* gere o código de pareamento; no PowerShell: `.\lea.ps1 selftest`, `.\lea.ps1 pair -Code XXXX`, `.\lea.ps1 run`.
+- **LEA (Windows)**: na aba *Executor Local* gere o código de pareamento; no PowerShell: `.\lea.ps1 selftest`, `.\lea.ps1 pair XXXX`, `.\lea.ps1 run`.
 - **Parada de emergência**: `breakglass.bat` (trava o sistema mesmo com o Worker/painel indisponíveis).
 - **Auditor**: `node scripts/cf-auditor.mjs` implanta o Worker auditor (segredo `AUDITOR_KEY`).
-- **Login assistido**: aba *Executor Local* → *Login assistido* → `node lea/login.mjs --code XXXX --server <url>` (requer `npm i playwright`).
+- **Login assistido**: aba *Executor Local* → *Login assistido* → `node lea/login.mjs XXXX https://github.com/login` (requer `npm i playwright`).

@@ -40,7 +40,7 @@ export function Lea() {
           <label className="flex flex-col gap-1">Nome do PC<input value={label} onChange={(e) => setLabel(e.target.value)} /></label>
           <label className="flex flex-col gap-1">Pastas de projetos permitidas (uma por linha)<textarea rows={3} value={roots} onChange={(e) => setRoots(e.target.value)} /></label>
           <button onClick={pair} className={`${btn} w-full py-3 border-neon/40 text-neon`}>GERAR CÓDIGO (10 min, uso único)</button>
-          {code && <div role="status" className="rounded-lg border border-acid/40 p-3"><div className="text-slate-400">No PowerShell, na pasta do <code>lea.ps1</code>:</div><div className="text-acid text-lg tracking-widest my-1">{code.code}</div><code className="block text-slate-300 break-all">.\lea.ps1 pair -Code {code.code}</code><div className="text-slate-500 mt-1">Depois: <code>.\lea.ps1 run</code>. O LEA recusa tudo quando o sistema não está Ativo e só age dentro das pastas acima.</div></div>}
+          {code && <div role="status" className="rounded-lg border border-acid/40 p-3"><div className="text-slate-400">No PowerShell, na pasta do <code>lea.ps1</code>:</div><div className="text-acid text-lg tracking-widest my-1">{code.code}</div><code className="block text-slate-300 break-all">.\lea.ps1 pair {code.code}</code><div className="text-slate-500 mt-1">Depois: <code>.\lea.ps1 run</code>. O LEA recusa tudo quando o sistema não está Ativo e só age dentro das pastas acima.</div></div>}
         </div>
       </Card>
       <Card title="VALIDADOR DE COMANDOS (mesma política do LEA)">
@@ -75,7 +75,7 @@ function LoginAssistido() {
         <label className="flex flex-col gap-1">Validade (dias, 1–14)<input type="number" min={1} max={14} value={days} onChange={(e) => setDays(Number(e.target.value))} /></label>
         <button onClick={create} className={`${btn} w-full py-3 border-neon/40 text-neon`}>AUTORIZAR LOGIN (15 min)</button>
         {err && <p role="alert" className="text-alert">✕ {err}</p>}
-        {grant && <div role="status" className="rounded-lg border border-acid/40 p-3"><div className="text-acid text-lg tracking-widest">{grant.code}</div><code className="block text-slate-300 break-all">node lea/login.mjs --code {grant.code} --server {location.origin}</code><div className="text-slate-500 mt-1">Abre um navegador no seu PC; faça o login normalmente e feche.</div></div>}
+        {grant && <div role="status" className="rounded-lg border border-acid/40 p-3"><div className="text-acid text-lg tracking-widest">{grant.code}</div><code className="block text-slate-300 break-all">node lea/login.mjs {grant.code} https://github.com/login {location.origin}</code><div className="text-slate-500 mt-1">Abre um navegador no seu PC; faça o login normalmente e feche.</div></div>}
         <ul className="space-y-2">{list.map((s) => (
           <li key={s.id} className="flex items-center justify-between border-t border-white/5 pt-2"><span>{s.label} <span className="text-slate-500">({s.domains.join(', ')})</span> <span className={s.expired || s.status === 'revoked' ? 'text-alert' : 'text-acid'}>{s.status === 'revoked' ? 'revogada' : s.expired ? 'expirada' : `até ${new Date(s.expiresAt).toLocaleDateString('pt-BR')}`}</span></span>
             {s.status !== 'revoked' && <button className={`${btn} border-alert/50 text-alert`} onClick={() => revoke(s.id)}>Revogar</button>}</li>))}</ul>
