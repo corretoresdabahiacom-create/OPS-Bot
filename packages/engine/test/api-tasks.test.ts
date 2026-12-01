@@ -617,7 +617,7 @@ describe('LEA — agente local Windows/PowerShell', () => {
 });
 
 describe('Login assistido do navegador', () => {
-  const state = { cookies: [{ name: 'sid', value: 'S1', domain: '.github.com' }, { name: 'x', value: 'EVIL', domain: 'evil.com' }, { name: 'u', value: 'U', domain: 'api.github.com' }], origins: [{ origin: 'https://github.com', localStorage: [] }, { origin: 'https://evil.com', localStorage: [] }, { origin: 'http://github.com', localStorage: [] }] };
+  const state = { cookies: [{ name: 'sid', value: 'SESSAO-SECRETA-ZX9', domain: '.github.com' }, { name: 'x', value: 'EVIL', domain: 'evil.com' }, { name: 'u', value: 'U', domain: 'api.github.com' }], origins: [{ origin: 'https://github.com', localStorage: [] }, { origin: 'https://evil.com', localStorage: [] }, { origin: 'http://github.com', localStorage: [] }] };
   const upload = (w: ReturnType<typeof world>, code: string, st: unknown) => w.handleRaw(new Request('https://x/api/browser/session/upload', { method: 'POST', body: JSON.stringify({ code, state: st }) }));
   const grant = async (w: ReturnType<typeof world>, domains = ['github.com']) => ((await (await w.post('/api/browser/grants', { label: 'Meu GitHub', domains, days: 3 })).json()) as { code: string }).code;
   const actParams = (id: string, domains = ['github.com']) => ({ repo: 'dono/app', session: id, domains, actions: [{ do: 'goto', url: 'https://github.com/settings/profile' }, { do: 'extract', selector: 'h1', as: 'titulo' }] });
@@ -627,10 +627,10 @@ describe('Login assistido do navegador', () => {
     const code = await grant(w);
     const r = await upload(w, code, state); expect(r.status).toBe(201);
     const meta = (await r.json()) as { id: string; cookies: number }; expect(meta.cookies).toBe(2);
-    const stored = [...w.kv.store.entries()].filter(([k]) => k.startsWith('secret:bsess:')).map(([, v]) => v).join(); expect(stored).not.toContain('EVIL'); expect(stored).not.toContain('S1'); // cifrado
+    const stored = [...w.kv.store.entries()].filter(([k]) => k.startsWith('secret:bsess:')).map(([, v]) => v).join(); expect(stored).not.toContain('EVIL'); expect(stored).not.toContain('SESSAO-SECRETA-ZX9'); // cifrado
     expect((await upload(w, code, state)).status).toBe(400); // uso único
     expect((await upload(w, await grant(w), { cookies: [{ name: 'x', value: 'y', domain: 'evil.com' }], origins: [] })).status).toBe(400);
-    const list = JSON.stringify(await (await w.get('/api/browser/sessions')).json()); expect(list).not.toContain('S1');
+    const list = JSON.stringify(await (await w.get('/api/browser/sessions')).json()); expect(list).not.toContain('SESSAO-SECRETA-ZX9');
   });
   it('browser.act com sessão: exige repositório privado, passa ticket de uso único (não o cookie), o runner recebe só os domínios do plano', async () => {
     const w = world(); await w.ready(); const id = ((await (await upload(w, await grant(w), state)).json()) as { id: string }).id;
@@ -640,7 +640,7 @@ describe('Login assistido do navegador', () => {
     w.setPrivate(true);
     const t = (await (await w.post('/api/tasks', { title: 't2', steps: [{ id: 'a', tool: 'browser.act', params: actParams(id) }], idempotencyKey: 'k2' })).json()) as { id: string };
     await w.post(`/api/tasks/${t.id}/steps/a/approve`);
-    const inp = w.inputs(); expect(inp.ticket).toMatch(/^uobtk_/); expect(JSON.stringify(inp)).not.toContain('S1'); expect(atob(inp.plan ?? '')).not.toContain('S1');
+    const inp = w.inputs(); expect(inp.ticket).toMatch(/^uobtk_/); expect(JSON.stringify(inp)).not.toContain('SESSAO-SECRETA-ZX9'); expect(atob(inp.plan ?? '')).not.toContain('SESSAO-SECRETA-ZX9');
     const f1 = await w.handleRaw(new Request('https://x/api/browser/session/fetch', { headers: { authorization: `Bearer ${inp.ticket}` } }));
     expect(f1.status).toBe(200); const got = (await f1.json()) as { cookies: { name: string }[] }; expect(got.cookies.map((c) => c.name).sort()).toEqual(['sid', 'u']);
     expect((await w.handleRaw(new Request('https://x/api/browser/session/fetch', { headers: { authorization: `Bearer ${inp.ticket}` } }))).status).toBe(401); // uso único
