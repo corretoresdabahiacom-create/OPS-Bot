@@ -1,5 +1,6 @@
 import { BROWSER_SOURCE, RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
+import { validateLeaJob, type LeaJob } from '@uob/security';
 import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, workersUrl } from '@uob/connectors';
 
 /** Portas para credenciais: o motor nunca vê tokens; cada ferramenta pede só o que precisa, decifrado em memória. */
@@ -9,6 +10,10 @@ export interface Ports {
   supabase(projectRef: string): Promise<SupabaseManagement>;
   cloudflare(): Promise<{ token: string; account: string }>;
   evidence(key: string, b64: string): Promise<void>;
+  /** LEA (agente local no Windows): fila de jobs por dispositivo. */
+  lea: { enqueue(device: string | undefined, key: string, job: LeaJob, want: string[]): Promise<{ id: string; device: string }>; job(key: string): Promise<{ status: string; exit?: number; out?: string; createdAt: number; startedAt?: number } | null> };
+  /** Sessão de navegador autorizada pelo dono: ticket de uso único (5 min) para o runner buscar o estado. */
+  browserTicket(sessionId: string, domains: string[]): Promise<{ ticket: string; server: string; label: string }>;
 }
 const REPO = /^[\w.-]+\/[\w.-]+$/, BRANCH = /^[\w][\w./-]{0,100}$/, REF = /^[a-z0-9]{20}$/;
 const badRepo = (p: Record<string, unknown>) => (REPO.test(String(p.repo ?? '')) && !String(p.repo).split('/').some((x) => x === '.' || x === '..') ? null : 'repo inválido (dono/nome)');
@@ -144,11 +149,17 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
       id: `browser.${mode}`, label: mode === 'read' ? 'Navegador: ler páginas (sem cliques)' : 'Navegador: agir em páginas (cliques e formulários)',
       kind: mode === 'read' ? 'analyze' : 'command.exec', provider: 'github', environment: 'development', maxWaitMs: 12 * 60_000, timeoutMs: 40_000,
       params: `repo (onde está o browser.yml), domains[] (domínios autorizados), actions[] — ${mode === 'read' ? 'goto{url}, wait_text{text}, expect_text{text}, extract{selector,as}, screenshot{name}' : 'goto, click{text|selector,confirm?}, fill{selector,value}, press{key}, wait_text, expect_text, extract, screenshot'}`,
-      validate: (p) => first(badRepo(p), validateBrowserPlan(p as { domains?: unknown; actions?: unknown }, mode === 'read')),
-      resource: (p) => `${p.repo}: ${describePlan(p as unknown as BrowserPlan)}`,
+      validate: (p) => first(badRepo(p), p.session !== undefined && (mode === 'read' || !/^[\w-]{8,60}$/.test(String(p.session))) ? 'session (login assistido) só vale em browser.act, com id válido' : null, validateBrowserPlan(p as { domains?: unknown; actions?: unknown }, mode === 'read')),
+      resource: (p) => `${p.repo}${p.session ? ` [com sessão ${p.session}]` : ''}: ${describePlan(p as unknown as BrowserPlan)}`,
       run: async (p, s) => {
         const br = new GitHubBrowser(await ports.github(), String(p.repo), ports.fetcher);
-        await br.start(s.key, { domains: p.domains as string[], actions: p.actions as BrowserPlan['actions'] });
+        let sess: { ticket: string; server: string } | undefined;
+        if (p.session) { // login assistido: a sessão só vai para repositório PRIVADO (inputs de workflow são visíveis a quem lê o repositório)
+          const info = (await (await ok(await gh(`/repos/${p.repo}`), 'ler repositório')).json()) as { private: boolean };
+          if (!info.private) throw new Error('Sessões de login só rodam em repositório privado (o ticket aparece nos inputs do workflow).');
+          sess = await ports.browserTicket(String(p.session), p.domains as string[]);
+        }
+        await br.start(s.key, { domains: p.domains as string[], actions: p.actions as BrowserPlan['actions'] }, sess);
         for (let i = 0; i < 4; i++) { if ((await br.status(s.key)).state !== 'absent') break; await new Promise((r) => setTimeout(r, 1500)); }
         return { started: true };
       },
@@ -165,6 +176,8 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
         return { state: 'done', result: { ok: true, title: result.title, url: result.url, extracts: result.extracts, steps: result.steps.length, shots: keys } };
       },
       verify: async (_p, r) => (r as { ok?: boolean }).ok === true })),
+
+    ...leaTools(ports),
 
     T({ id: 'supabase.migrations.status', label: 'Ver migrations', kind: 'read', provider: 'supabase', environment: 'production', params: 'projectRef',
       validate: (p) => (REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido'), resource: (p) => String(p.projectRef),
@@ -186,4 +199,45 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
       run: async () => { const { token, account } = await ports.cloudflare(); return { url: await workersUrl(token, account, 'ops-bot', ports.fetcher), dashboard: `https://dash.cloudflare.com/${account}/workers/services/view/ops-bot/production` }; },
       verify: async (_p, r) => /^https:\/\//.test(String((r as { url?: string }).url)) }),
   ]) as Registry;
+}
+
+/* ───────── LEA: comandos e arquivos no PC do dono (Windows/PowerShell), dentro das pastas e da política autorizadas ───────── */
+const LEA_KINDS = ['cmd', 'file.read', 'file.write', 'dir.list'];
+export function leaJobOf(p: Record<string, unknown>): LeaJob {
+  const cwd = String(p.cwd ?? ''); const k = String(p.kind);
+  if (k === 'cmd') return { kind: 'cmd', exe: String(p.exe ?? ''), args: Array.isArray(p.args) ? (p.args as unknown[]).map(String) : [], cwd };
+  if (k === 'file.write') return { kind: 'file.write', cwd, path: String(p.path ?? ''), content: String(p.content ?? '') };
+  if (k === 'dir.list') return { kind: 'dir.list', cwd, ...(p.path ? { path: String(p.path) } : {}) };
+  return { kind: 'file.read', cwd, path: String(p.path ?? '') };
+}
+function leaTools(ports: Ports): [string, Tool][] {
+  const mk = (id: string, label: string, kind: Tool['kind'], want: string[]): [string, Tool] => {
+    const t: Tool = {
+      id, label, kind, provider: 'local', environment: 'development', maxWaitMs: 16 * 60_000, timeoutMs: 20_000,
+      params: `kind (${LEA_KINDS.join('|')}), cwd (pasta do projeto, ex.: C:\\Projetos\\app), cmd: exe+args[] (git, npm, npx --no-install, node, python, dotnet) · file.read/file.write/dir.list: path relativo (+content) · device? (nome do PC)`,
+      validate: (p) => {
+        if (!LEA_KINDS.includes(String(p.kind))) return 'kind inválido';
+        const j = leaJobOf(p); const v = validateLeaJob(j, [j.cwd]);
+        if (!v.ok) return v.reasons[0] ?? 'recusado pela política';
+        return want.includes(v.cls) ? null : `esta ferramenta aceita ${want.join('/')}; este pedido é "${v.cls}" — use ${v.cls === 'read' ? 'lea.read' : 'lea.run'}`;
+      },
+      resource: (p) => { const j = leaJobOf(p); return `${p.device ?? 'LEA'}: ${j.kind === 'cmd' ? `${j.exe} ${j.args.join(' ')}` : `${j.kind} ${'path' in j ? j.path ?? '' : ''}`} @ ${j.cwd}`; },
+      run: async (p, s) => { await ports.lea.enqueue(p.device ? String(p.device) : undefined, s.key, leaJobOf(p), want); return { queued: true }; },
+      check: async (_p, s) => {
+        const j = await ports.lea.job(s.key);
+        if (!j) return { state: 'absent' };
+        if (j.status === 'queued') { if (Date.now() - j.createdAt > 10 * 60_000) throw new Error('O LEA não buscou o pedido em 10 minutos (PC desligado ou .\\lea.ps1 run parado). Reprocesse quando ele estiver ligado.'); return { state: 'pending' }; }
+        if (j.status === 'running') return { state: 'pending' };
+        if (j.status === 'expired') throw new Error('Pedido expirou sem ser executado.');
+        if (j.status === 'failed') throw new Error(`Terminou com código ${j.exit}. Saída:\n${String(j.out ?? '').slice(-1500)}`);
+        return { state: 'done', result: { exit: 0, out: String(j.out ?? '').slice(-6000) } };
+      },
+      verify: async (_p, r) => (r as { exit?: number }).exit === 0,
+    };
+    return [id, t];
+  };
+  return [
+    mk('lea.read', 'PC local: ler (status/diff/log, ler arquivo, listar pasta)', 'analyze', ['read']),
+    mk('lea.run', 'PC local: executar teste/build/instalar ou gravar arquivo (com backup)', 'command.exec', ['exec', 'write']),
+  ];
 }

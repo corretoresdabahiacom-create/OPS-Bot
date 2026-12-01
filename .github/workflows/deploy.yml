@@ -31,3 +31,6 @@ jobs:
       - name: Chave do cofre (uma vez)
         if: env.SKIP != '1'
         run: node scripts/cf-secret.mjs
+      - name: Auditor independente
+        if: env.SKIP != '1'
+        run: node scripts/cf-auditor.mjs

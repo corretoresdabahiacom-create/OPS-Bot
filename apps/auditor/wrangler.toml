@@ -1,0 +1,15 @@
+name = "ops-auditor"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# Auditor INDEPENDENTE: outro Worker, outro armazenamento, outro segredo. Só observa e endurece.
+[vars]
+MAIN_URL = "https://ops-bot.corretoresdabahia-com.workers.dev"
+# CONSTITUTION_SHA é fixado no deploy (--var CONSTITUTION_SHA:$(cat docs/CONSTITUTION.sha256)).
+
+[[kv_namespaces]]
+binding = "STORE"
+
+[triggers]
+crons = ["*/10 * * * *"]

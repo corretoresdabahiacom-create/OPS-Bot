@@ -81,7 +81,7 @@ describe('Supabase multi-conta', () => {
   it('token inválido é rejeitado antes de guardar', async () => {
     const e = env();
     expect((await call(e, '/api/supabase/accounts', 'POST', { label: 'x', token: 'sbp_' + 'z'.repeat(40), projectLimit: 2 })).status).toBe(400);
-    expect(e.VAULT.store.size).toBe(0);
+    expect([...e.VAULT.store.keys()].filter((k) => !k.startsWith('sov:'))).toEqual([]); // nada guardado (o estado soberano legado não conta)
   });
 
   it('vincula projeto à conta correta e recusa ref de outra conta', async () => {

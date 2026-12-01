@@ -9,7 +9,7 @@ export type BrowserAction =
   | { do: 'expect_text'; text: string }
   | { do: 'extract'; selector: string; as: string }
   | { do: 'screenshot'; name?: string };
-export interface BrowserPlan { domains: string[]; actions: BrowserAction[] }
+export interface BrowserPlan { domains: string[]; actions: BrowserAction[]; session?: string }
 export interface BrowserResult { status: 'ok' | 'ui_changed' | 'blocked' | 'intervention'; message?: string; title?: string; url?: string; extracts: Record<string, string>; steps: string[]; shots: { name: string; b64: string }[] }
 
 export const BROWSER_FILE = 'browser.yml';
@@ -58,7 +58,7 @@ export const describePlan = (p: BrowserPlan) => `[${p.domains.join(', ')}] ` + p
 
 /** Interface independente de provedor para automação visual. */
 export interface BrowserProvider {
-  start(jobId: string, plan: BrowserPlan): Promise<void>;
+  start(jobId: string, plan: BrowserPlan, session?: { ticket: string; server: string }): Promise<void>;
   status(jobId: string): Promise<{ state: 'absent' } | { state: 'running' } | { state: 'done'; conclusion: string; url: string }>;
   result(jobId: string): Promise<{ result: BrowserResult | null; tail: string }>;
 }
@@ -70,8 +70,8 @@ export class GitHubBrowser implements BrowserProvider {
   private req(path: string, init: RequestInit = {}) {
     return this.f(`https://api.github.com/repos/${this.repo}${path}`, { ...init, headers: { authorization: `Bearer ${this.token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'content-type': 'application/json', 'user-agent': 'uob' } });
   }
-  async start(jobId: string, plan: BrowserPlan) {
-    const r = await this.req(`/actions/workflows/${BROWSER_FILE}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { job_id: tag(jobId), plan: btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(plan)))) } }) });
+  async start(jobId: string, plan: BrowserPlan, session?: { ticket: string; server: string }) {
+    const r = await this.req(`/actions/workflows/${BROWSER_FILE}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { job_id: tag(jobId), plan: btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify({ domains: plan.domains, actions: plan.actions })))), ...(session ? { ticket: session.ticket, server: session.server } : {}) } }) });
     if (r.status === 404) throw new Error(`O repositório ${this.repo} ainda não tem o navegador (.github/workflows/browser.yml na main). Use github.runner.install e faça o merge do PR.`);
     if (r.status === 403) throw new Error('Token do GitHub sem permissão "Actions: Read and write".');
     if (!r.ok) throw new Error(`Não consegui iniciar o navegador (${r.status}).`);

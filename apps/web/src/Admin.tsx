@@ -137,12 +137,22 @@ export function Sovereign({ onChanged }: { onChanged: (s: string) => void }) {
           </div>)}
         {msg && <p role="status" className="mt-3 font-mono text-xs">{msg}</p>}
       </Card>
+      <Card title="INTEGRIDADE DO ESTADO">
+        {(() => { const sv = (d as unknown as { sovereign?: { store: string; version: number | null; externalLock: boolean; auditor: { at: number; headSeq: number } | null; auditorConfigured: boolean } }).sovereign; return sv ? (
+          <ul className="font-mono text-xs text-slate-400 space-y-2">
+            <li>Armazenamento: <b className={sv.store === 'durable-object' ? 'text-acid' : 'text-warn'}>{sv.store}</b></li>
+            <li>Versão do estado: {sv.version ?? '—'}</li>
+            <li>Trava externa (break-glass): <b className={sv.externalLock ? 'text-alert' : 'text-slate-300'}>{sv.externalLock ? 'ATIVA' : 'inativa'}</b></li>
+            <li>Auditor independente: {!sv.auditorConfigured ? <span className="text-warn">não configurado</span> : sv.auditor ? <span className="text-acid">último contato {new Date(sv.auditor.at).toLocaleString('pt-BR')} (evento #{sv.auditor.headSeq})</span> : <span className="text-warn">sem contato ainda</span>}</li>
+          </ul>) : <p className="text-slate-500 font-mono text-xs">Indisponível.</p>; })()}
+      </Card>
       <Card title="GARANTIAS">
         <ul className="font-mono text-xs text-slate-400 space-y-2 list-disc pl-4">
           <li>Só o proprietário com MFA altera o estado; agentes, o orquestrador e a IA não têm ferramenta para isso.</li>
           <li>Fora de Ativo, o bot não aceita tarefas e não usa credenciais.</li>
           <li>Se o estado não puder ser lido, o bot assume bloqueado.</li>
           <li>Tudo é auditado, inclusive reativações negadas.</li>
+          <li>Desativar/Lockdown revoga as sessões de login; a trava externa (breakglass.bat) funciona mesmo sem o painel.</li>
         </ul>
       </Card>
     </div>

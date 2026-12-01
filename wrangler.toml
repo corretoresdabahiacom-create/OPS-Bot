@@ -13,6 +13,7 @@ run_worker_first = ["/api/*", "/health"]
 [vars]
 ENVIRONMENT = "production"
 SELF_REPO = "corretoresdabahiacom-create/OPS-Bot"
+PUBLIC_URL = "https://ops-bot.corretoresdabahia-com.workers.dev"
 SUPABASE_URL = "https://zjpobvbrbozgzpudftwh.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Lj_Q82LnfmwH23xpisU3Kw_gX9WWP-n"
 
@@ -26,3 +27,12 @@ binding = "VAULT"
 # Retoma tarefas interrompidas e acompanha operações longas (deploy) a cada 5 minutos.
 [triggers]
 crons = ["*/5 * * * *"]
+
+# Estado soberano ATÔMICO (o KV não é transacional): Durable Object com armazenamento SQLite.
+[[durable_objects.bindings]]
+name = "STATE"
+class_name = "SovereignDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SovereignDO"]

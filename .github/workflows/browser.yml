@@ -6,6 +6,8 @@ on:
     inputs:
       job_id: { description: 'Identificador da tarefa', required: true }
       plan: { description: 'Plano (JSON em base64)', required: true }
+      ticket: { description: 'Ticket de sessão (uso único, 5 min) — vazio = sem login', required: false, default: '' }
+      server: { description: 'Servidor do bot', required: false, default: '' }
 permissions:
   contents: read
 concurrency:
@@ -22,18 +24,28 @@ jobs:
         run: |
           mkdir /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1.49.1 >/dev/null
           npx playwright install --with-deps chromium >/dev/null
+      - name: Carregar sessão do dono (somente se houver ticket)
+        if: inputs.ticket != ''
+        env:
+          TICKET: ${{ inputs.ticket }}
+          SERVER: ${{ inputs.server }}
+        run: |
+          echo "::add-mask::$TICKET"
+          code=$(curl -sS -o /tmp/pw/state.json -w '%{http_code}' -H "authorization: Bearer $TICKET" "$SERVER/api/browser/session/fetch")
+          if [ "$code" != 200 ]; then echo "Sessão indisponível ($code): o ticket expirou, já foi usado ou o sistema não está ATIVO."; exit 3; fi
       - name: Executar plano
         env:
           PLAN: ${{ inputs.plan }}
         run: |
           cat > /tmp/pw/run.mjs <<'JS'
           import { chromium } from 'playwright';
+          import { existsSync } from 'node:fs';
           const plan = JSON.parse(Buffer.from(process.env.PLAN, 'base64').toString());
           const out = { status: 'ok', extracts: {}, steps: [], shots: [] };
           const okHost = (h) => plan.domains.some((d) => h === d || h.endsWith('.' + d));
           const SENS = /aceit|accept|agree|concord|termos|terms|confirm|delet|exclu|remov|pag(ar|ue)|pay|buy|compr|assin|subscri|submit|enviar|send|publi|upgrade|cancel/i;
           const browser = await chromium.launch();
-          const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 }, acceptDownloads: false, serviceWorkers: 'block' });
+          const ctx = await browser.newContext({ viewport: { width: 1024, height: 640 }, acceptDownloads: false, serviceWorkers: 'block', ...(existsSync('/tmp/pw/state.json') ? { storageState: '/tmp/pw/state.json' } : {}) });
           await ctx.route('**/*', (r) => { const u = new URL(r.request().url()); (['data:', 'blob:'].includes(u.protocol) || (u.protocol === 'https:' && okHost(u.hostname))) ? r.continue() : r.abort(); });
           const page = await ctx.newPage(); page.setDefaultTimeout(10000);
           let n = 0;

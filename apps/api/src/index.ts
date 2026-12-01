@@ -1,5 +1,9 @@
 import type { SystemState, AutonomyMode, Operation, PolicyRule, ProjectBinding, ProviderConnection, SupabaseAccount } from '@uob/contracts';
-import { DEFAULT_LLM, evaluate, redact, seal, sha256, transitionState, unseal, validateCommand, validateLlm, validateRules, type LlmConfig } from '@uob/security';
+import { DEFAULT_LLM, evaluate, hmacHex, redact, safeEqual, seal, sha256, transitionState, unseal, validateCommand, validateLlm, validateRules, type LlmConfig } from '@uob/security';
+import { LEA_POLICY_JSON, LEA_POLICY_SHA, LEA_SCRIPT, LEA_SCRIPT_SHA } from './lea-files';
+import { rootOk, validateLeaJob, type LeaJob } from '@uob/security';
+import { KvStore, SEVERITY, SovereignCore, SovereignDO, dispatch, type LeaDeviceRec, type LeaJobRec, type SovOp, type SovRecord } from './sovereign';
+export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, type Ports } from './tools';
@@ -19,6 +23,10 @@ export interface Env {
   SUPABASE_URL?: string;            // público: projeto Supabase do próprio OPS Bot (Auth)
   SUPABASE_PUBLISHABLE_KEY?: string; // público
   VAULT: KV;
+  STATE?: { idFromName(n: string): unknown; get(id: unknown): { fetch(r: Request): Promise<Response> } }; // Durable Object soberano (atômico)
+  EXTERNAL_LOCK?: string;           // secret colocado FORA do Worker (scripts/breakglass): trava o sistema e o painel não consegue remover
+  PUBLIC_URL?: string;              // endereço público do bot (o runner do navegador busca o ticket de sessão aqui)
+  AUDITOR_KEY?: string;             // secret compartilhado só com o auditor independente
 }
 
 const MAX_BODY = 32_000;
@@ -41,6 +49,8 @@ async function requireOwner(req: Request, env: Env, fetcher: typeof fetch): Prom
   if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) throw new HttpError(503, 'API sem SUPABASE_URL/SUPABASE_PUBLISHABLE_KEY.');
   const tok = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
   if (!tok) throw new HttpError(401, 'Faça login no painel.');
+  const rb = Math.max((await readSov(env)).revokedBefore, lockSeconds(env));
+  if (Number(jwtPayload(tok).iat ?? 0) < rb) throw new HttpError(401, 'Sessões revogadas pelo kill switch: entre novamente.');
   const h = { authorization: `Bearer ${tok}`, apikey: env.SUPABASE_PUBLISHABLE_KEY };
   const u = await fetcher(`${env.SUPABASE_URL}/auth/v1/user`, { headers: h }); // valida assinatura e expiração
   if (!u.ok) throw new HttpError(401, 'Sessão inválida ou expirada.');
@@ -116,16 +126,51 @@ async function cfAccount(token: string, wanted: string | undefined, fetcher: typ
   if (accs.length !== 1) throw new HttpError(409, `O token da Cloudflare enxerga ${accs.length} contas: escolha uma.`);
   return accs[0]!.id;
 }
+interface BrowserSessionMeta { id: string; label: string; domains: string[]; createdAt: number; expiresAt: number; cookies: number; status: 'active' | 'revoked' }
 const DEPLOY_FILE = 'deploy.yml', SCRIPT = 'ops-bot';
 
 /* ───────── Motor de execução (Fase 6) ───────── */
 const taskKey = (id: string) => `task:${id}`;
 const getConfig = async <T>(env: Env, k: string, d: T): Promise<T> => { const r = await env.VAULT.get(`config:${k}`); return r ? (JSON.parse(r) as T) : d; };
 const STATES: SystemState[] = ['ACTIVE', 'PAUSED', 'DISABLED', 'EMERGENCY_LOCKDOWN'];
-/** Estado soberano. Falha de leitura ou valor desconhecido = bloqueado (fail-closed). */
-const getState = async (env: Env): Promise<SystemState> => {
-  try { const v = await getConfig<SystemState>(env, 'state', 'ACTIVE'); return STATES.includes(v) ? v : 'EMERGENCY_LOCKDOWN'; } catch { return 'EMERGENCY_LOCKDOWN'; }
+/* ── Estado soberano: Durable Object (atômico); sem o binding, KV legado (avisado no painel) ── */
+const sovCall = async (env: Env, o: SovOp): Promise<unknown> => {
+  if (!env.STATE) return dispatch(new SovereignCore(new KvStore(env.VAULT)), o);
+  const r = await env.STATE.get(env.STATE.idFromName('sovereign')).fetch(new Request('https://do/op', { method: 'POST', body: JSON.stringify(o) }));
+  if (!r.ok) throw new Error(`estado soberano indisponível (${r.status})`);
+  return r.json();
 };
+async function readSov(env: Env): Promise<SovRecord> {
+  const rec = (await sovCall(env, { op: 'read' })) as SovRecord | null;
+  if (rec) return rec;
+  const legacy = await env.VAULT.get('config:state'); let st: SystemState = 'ACTIVE';
+  if (legacy) { try { const v = JSON.parse(legacy) as SystemState; st = STATES.includes(v) ? v : 'EMERGENCY_LOCKDOWN'; } catch { st = 'EMERGENCY_LOCKDOWN'; } }
+  return (await sovCall(env, { op: 'init', state: st })) as SovRecord;
+}
+const once = {
+  put: (env: Env, k: string, v: unknown, ttlMs: number) => sovCall(env, { op: 'once.put', k, v, exp: Date.now() + ttlMs }),
+  peek: (env: Env, k: string) => sovCall(env, { op: 'once.peek', k, now: Date.now() }),
+  take: (env: Env, k: string) => sovCall(env, { op: 'once.take', k, now: Date.now() }),
+};
+const lea = <T>(env: Env, fn: 'deviceCreate' | 'auth' | 'devices' | 'setDevice' | 'heartbeat' | 'enqueue' | 'next' | 'result' | 'job', ...args: unknown[]) => sovCall(env, { op: 'lea', fn, args }) as Promise<T>;
+const b64url = (u: Uint8Array) => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const pairCode = () => { const r = crypto.getRandomValues(new Uint8Array(12)); const c = [...r].map((x) => ALPHA[x % 31]).join(''); return `${c.slice(0, 4)}-${c.slice(4, 8)}-${c.slice(8)}`; };
+const newToken = (prefix: string) => `${prefix}${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+const DOMAIN_RE = /^(?=.{4,100}$)([a-z0-9-]+\.)+[a-z]{2,}$/;
+const domainOk = (h: string, allowed: string[]) => allowed.some((d) => h === d || h.endsWith(`.${d}`));
+const externalLock = (env: Env) => Boolean(env.EXTERNAL_LOCK && env.EXTERNAL_LOCK.trim());
+const lockSeconds = (env: Env) => { if (!externalLock(env)) return 0; const t = Date.parse(env.EXTERNAL_LOCK!); return Number.isFinite(t) ? Math.floor(t / 1000) + 1 : 0; };
+/** Estado efetivo. Falha de leitura, valor desconhecido ou trava externa = EMERGENCY_LOCKDOWN (fail-closed). */
+const getState = async (env: Env): Promise<SystemState> => {
+  if (externalLock(env)) { try { await readSov(env); await sovCall(env, { op: 'restrict', to: 'EMERGENCY_LOCKDOWN', actor: 'external-lock', extra: { reason: 'trava externa (break-glass)' } }); } catch { /* segue travado */ } return 'EMERGENCY_LOCKDOWN'; } // persiste: remover a trava depois NÃO reabre o sistema
+  try { const v = (await readSov(env)).state; return STATES.includes(v) ? v : 'EMERGENCY_LOCKDOWN'; } catch { return 'EMERGENCY_LOCKDOWN'; }
+};
+async function sovereignView(env: Env) {
+  let rec: SovRecord | null = null; try { rec = await readSov(env); } catch { /* indisponível */ }
+  const aud = await getConfig<{ at: number; headSeq: number } | null>(env, 'auditor', null);
+  return { store: env.STATE ? 'durable-object' : 'kv-legado (sem atomicidade: configure o binding STATE)', version: rec?.version ?? null, since: rec?.since ?? null, by: rec?.by ?? null, externalLock: externalLock(env), auditor: aud, auditorConfigured: Boolean(env.AUDITOR_KEY) };
+}
 /** Controle de credenciais: PAUSED barra o uso autônomo; DISABLED/EMERGENCY_LOCKDOWN barram QUALQUER uso de credencial do cofre (revogação lógica imediata). */
 async function credGate(env: Env, autonomous: boolean): Promise<void> {
   const st = await getState(env);
@@ -141,6 +186,28 @@ function portsFor(env: Env, fetcher: typeof fetch): Ports {
     github: async () => (await connToken(env, 'github', undefined, true)).token,
     cloudflare: async () => { const { token } = await connToken(env, 'cloudflare', undefined, true); return { token, account: await cfAccount(token, undefined, fetcher) }; },
     evidence: async (k, v) => { await env.VAULT.put(`evidence:${k}`, v); },
+    lea: {
+      enqueue: async (devId, key, job, want) => {
+        await credGate(env, true);
+        const devs = (await lea<LeaDeviceRec[]>(env, 'devices')).filter((d) => !d.revoked && !d.paused);
+        const d = devId ? devs.find((x) => x.id === devId || x.label === devId) : devs.length === 1 ? devs[0] : undefined;
+        if (!d) throw new Error(devs.length ? 'Informe qual PC usar (device).' : 'Nenhum LEA pareado e ativo. Pareie em Executor Local.');
+        if (Date.now() - d.lastSeen > 180_000) throw new Error(`O LEA "${d.label}" está offline (visto há ${Math.round((Date.now() - d.lastSeen) / 60000)} min). No PowerShell do PC: .\\lea.ps1 run`);
+        const v = validateLeaJob(job, d.roots); if (!v.ok) throw new Error(`Recusado pela política: ${v.reasons[0]}`);
+        if (!want.includes(v.cls)) throw new Error(`Classe "${v.cls}" não é aceita por esta ferramenta.`);
+        const rec = await lea<LeaJobRec>(env, 'enqueue', { id: key.replace(/[^\w:-]/g, ''), device: d.id, job, cls: v.cls, status: 'queued', createdAt: Date.now() });
+        return { id: rec.id, device: d.label };
+      },
+      job: (key) => lea<LeaJobRec | null>(env, 'job', key.replace(/[^\w:-]/g, '')),
+    },
+    browserTicket: async (sessionId, domains) => {
+      await credGate(env, true);
+      const meta = await getConfig<BrowserSessionMeta | null>(env, `bsess:${sessionId}`, null);
+      if (!meta || meta.status !== 'active' || meta.expiresAt < Date.now()) throw new Error('Sessão de login inexistente, expirada ou revogada. Crie outra em Conexões → Login assistido.');
+      if (!domains.every((d) => domainOk(d, meta.domains))) throw new Error(`O plano usa domínios fora da sessão (${meta.domains.join(', ')}).`);
+      const ticket = newToken('uobtk_'); await once.put(env, `bticket:${await sha256(ticket)}`, { id: sessionId, domains }, 5 * 60_000);
+      return { ticket, server: env.PUBLIC_URL ?? '', label: meta.label };
+    },
     supabase: async (ref) => { // acha a conta Supabase (entre as várias) que contém o projeto
       for (const acc of (await listAccounts(env)).filter((a) => a.status === 'active')) {
         const api = await client(env, acc.id, fetcher, true);
@@ -267,7 +334,72 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       return json(validateCommand(await body(req)));
     }
 
-    if (/^\/api\/(supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (pathname === '/api/auditor/witness' || pathname === '/api/auditor/lock') return await auditorEndpoint(req, env, pathname);
+
+    /* ── LEA e sessões de navegador: endpoints do DISPOSITIVO (token próprio) ── */
+    if (pathname === '/api/lea/script' && m === 'GET') return new Response(LEA_SCRIPT, { headers: { 'content-type': 'text/plain; charset=utf-8', 'x-sha256': LEA_SCRIPT_SHA, ...CORS } });
+    if (pathname === '/api/lea/policy' && m === 'GET') return new Response(LEA_POLICY_JSON, { headers: { 'content-type': 'application/json', 'x-sha256': LEA_POLICY_SHA, ...CORS } });
+    if (pathname === '/api/lea/pair/complete' && m === 'POST') {
+      if ((await getState(env)) !== 'ACTIVE') throw new HttpError(423, 'Sistema não está ATIVO.');
+      const b = await body<{ code?: string; machine?: string }>(req);
+      const v = (await once.take(env, `pair:${await sha256(String(b.code ?? '').trim().toUpperCase())}`)) as { label: string; roots: string[] } | null;
+      if (!v) throw new HttpError(400, 'Código inválido, já usado ou expirado.');
+      const token = newToken('uoblea_'); const id = crypto.randomUUID();
+      await lea(env, 'deviceCreate', { id, label: v.label, roots: v.roots, tokenHash: await sha256(token), createdAt: Date.now(), lastSeen: 0, paused: false, revoked: false, machine: String(b.machine ?? '').slice(0, 60) });
+      return json({ deviceId: id, token, label: v.label, roots: v.roots, policySha: LEA_POLICY_SHA }, 201);
+    }
+    if (pathname === '/api/lea/poll' || pathname === '/api/lea/result') {
+      const tok = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
+      const dev = tok.startsWith('uoblea_') ? await lea<LeaDeviceRec | null>(env, 'auth', await sha256(tok)) : null;
+      if (!dev) throw new HttpError(401, 'Dispositivo desconhecido ou revogado.');
+      const st = await getState(env);
+      if (pathname === '/api/lea/poll' && m === 'GET') {
+        if (st !== 'ACTIVE') return json({ stop: true, state: st }, 423); // kill switch: o LEA não recebe nada
+        if (new URL(req.url).searchParams.get('v') !== LEA_POLICY_SHA) return json({ error: 'policy.json desatualizado: rode .\\lea.ps1 update' }, 409);
+        await lea(env, 'heartbeat', dev.id, Date.now());
+        if (dev.paused) return json({ job: null });
+        const rec = await lea<LeaJobRec | null>(env, 'next', dev.id, Date.now());
+        if (!rec) return json({ job: null });
+        const v = validateLeaJob(rec.job as LeaJob, dev.roots); // revalida na saída (defesa em profundidade)
+        if (!v.ok) { await lea(env, 'result', rec.id, dev.id, { exit: 1, out: `Recusado pelo servidor: ${v.reasons[0]}`, ms: 0 }, Date.now()); return json({ job: null }); }
+        return json({ job: { id: rec.id, ...(rec.job as object) } });
+      }
+      if (pathname === '/api/lea/result' && m === 'POST') {
+        if (st !== 'ACTIVE') return json({ stop: true, state: st }, 423); // desligado: nada em andamento é aceito
+        const b = await body<{ jobId?: string; exit?: number; out?: string; ms?: number }>(req);
+        const okk = await lea<boolean>(env, 'result', String(b.jobId ?? ''), dev.id, { exit: Number.isInteger(b.exit) ? Number(b.exit) : 1, out: redact(String(b.out ?? '')).slice(0, 16000), ms: Math.max(0, Math.floor(Number(b.ms) || 0)) }, Date.now());
+        return json({ ok: okk });
+      }
+    }
+    if (pathname === '/api/browser/session/upload' && m === 'POST') { // o DONO fez o login no próprio PC; aqui chega só o estado (cookies/localStorage), nunca a senha
+      const raw = await req.text(); if (raw.length > 400_000) throw new HttpError(413, 'Sessão grande demais (máx. 400 KB).');
+      const b = JSON.parse(raw || '{}') as { code?: string; state?: { cookies?: { name: string; value: string; domain: string }[]; origins?: { origin: string; localStorage?: unknown[] }[] } };
+      const k = `bgrant:${await sha256(String(b.code ?? '').trim().toUpperCase())}`;
+      const g = (await once.peek(env, k)) as { label: string; domains: string[]; days: number } | null;
+      if (!g) throw new HttpError(400, 'Código inválido, já usado ou expirado.');
+      const cookies = (b.state?.cookies ?? []).filter((c) => typeof c.domain === 'string' && domainOk(c.domain.replace(/^\./, '').toLowerCase(), g.domains));
+      const origins = (b.state?.origins ?? []).filter((o) => { try { const u = new URL(o.origin); return u.protocol === 'https:' && domainOk(u.hostname, g.domains); } catch { return false; } });
+      if (!cookies.length && !origins.length) throw new HttpError(400, `Nenhum cookie/armazenamento dos domínios autorizados (${g.domains.join(', ')}).`);
+      if ((await once.take(env, k)) === null) throw new HttpError(400, 'Código já usado.');
+      const id = crypto.randomUUID().slice(0, 18);
+      await env.VAULT.put(`secret:bsess:${id}`, await seal(JSON.stringify({ cookies, origins }), requireVault(env), `bsess:${id}`));
+      const meta: BrowserSessionMeta = { id, label: g.label, domains: g.domains, createdAt: Date.now(), expiresAt: Date.now() + g.days * 86_400_000, cookies: cookies.length, status: 'active' };
+      await env.VAULT.put(`config:bsess:${id}`, JSON.stringify(meta));
+      return json({ id, label: g.label, domains: g.domains, cookies: cookies.length, expiresAt: meta.expiresAt }, 201);
+    }
+    if (pathname === '/api/browser/session/fetch' && m === 'GET') { // runner efêmero troca o ticket (uso único) pelo estado
+      if ((await getState(env)) !== 'ACTIVE') throw new HttpError(423, 'Sistema não está ATIVO.');
+      const tok = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
+      const t = tok.startsWith('uobtk_') ? ((await once.take(env, `bticket:${await sha256(tok)}`)) as { id: string; domains: string[] } | null) : null;
+      if (!t) throw new HttpError(401, 'Ticket inválido, expirado ou já usado.');
+      const meta = await getConfig<BrowserSessionMeta | null>(env, `bsess:${t.id}`, null); const sealed = await env.VAULT.get(`secret:bsess:${t.id}`);
+      if (!meta || meta.status !== 'active' || meta.expiresAt < Date.now() || !sealed) throw new HttpError(410, 'Sessão revogada ou expirada.');
+      const st = JSON.parse(await unseal(sealed, requireVault(env), `bsess:${t.id}`)) as { cookies: { domain: string }[]; origins: { origin: string }[] };
+      const only = { cookies: st.cookies.filter((c) => domainOk(c.domain.replace(/^\./, '').toLowerCase(), t.domains)), origins: st.origins.filter((o) => domainOk(new URL(o.origin).hostname, t.domains)) }; // só os domínios do plano
+      return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
+
+    if (/^\/api\/(lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -438,22 +570,70 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
     if (pathname === '/api/system/state' && m === 'POST') {
       const b = await body<{ state?: SystemState; mode?: AutonomyMode }>(req);
       if (b.mode) { if (!['conservative', 'advanced', 'policy'].includes(b.mode)) throw new HttpError(400, 'Modo inválido.'); await env.VAULT.put('config:mode', JSON.stringify(b.mode)); await aud('system.mode', b.mode); }
-      let integ: Awaited<ReturnType<typeof integrity>> | undefined;
+      let integ: Awaited<ReturnType<typeof integrity>> | undefined; let revoked: { worker: boolean; supabase: boolean } | undefined;
       if (b.state !== undefined) {
         if (!STATES.includes(b.state)) throw new HttpError(400, 'Estado inválido.');
-        const cur = await getState(env);
+        const rec = await readSov(env); const cur = await getState(env);
         const r = transitionState(cur, b.state, { id: 'owner', kind: 'owner', strongAuth: true }); // aal2 já exigido por requireOwner
         if (!r.ok) throw new HttpError(409, r.reason);
+        if (externalLock(env) && b.state === 'ACTIVE') { await aud('system.reativacao.negada', 'trava externa', 'denied'); throw new HttpError(409, 'Trava externa (break-glass) ativa: só quem a colocou a remove, fora do painel (scripts/breakglass).'); }
         if (cur !== 'ACTIVE' && b.state === 'ACTIVE') { // reativar exige verificação de integridade
           integ = await integrity(env, ctx!, fetcher);
           if (!integ.ok) { await aud('system.reativacao.negada', integ.checks.filter((c) => !c.ok).map((c) => c.name).join(','), 'denied'); return json({ error: 'Reativação negada: integridade não confere.', integrity: integ }, 409); }
         }
-        await env.VAULT.put('config:state', JSON.stringify(r.state));
-        await env.VAULT.put('config:statemeta', JSON.stringify({ from: cur, to: r.state, at: Date.now() }));
+        const res = (await sovCall(env, { op: 'cas', expect: rec.version, to: r.state, actor: 'owner', extra: { from: cur, ...(integ ? { integrity: true } : {}) } })) as { ok: boolean; rec: SovRecord };
+        if (!res.ok) throw new HttpError(409, `O estado mudou enquanto você decidia (agora ${res.rec.state}, v${res.rec.version}). Releia e tente de novo.`);
+        await env.VAULT.put('config:statemeta', JSON.stringify({ from: cur, to: r.state, at: Date.now(), version: res.rec.version }));
         await aud('system.state', `${cur} → ${r.state}`);
+        if (SEVERITY[r.state] >= SEVERITY.DISABLED) { // revogação de sessões: no Worker (todas as sessões anteriores) e no Supabase Auth (refresh tokens)
+          let sb = false;
+          try { sb = (await fetcher(`${env.SUPABASE_URL}/auth/v1/logout?scope=global`, { method: 'POST', headers: { authorization: `Bearer ${ctx!.token}`, apikey: env.SUPABASE_PUBLISHABLE_KEY! } })).ok; } catch { sb = false; }
+          revoked = { worker: true, supabase: sb }; await aud('system.sessoes.revogadas', `worker=ok supabase=${sb ? 'ok' : 'falhou'}`, sb ? 'ok' : 'error');
+        }
         try { await fetcher(`${env.SUPABASE_URL}/rest/v1/system_state?org_id=eq.${ctx!.orgId}`, { method: 'PATCH', headers: { authorization: `Bearer ${ctx!.token}`, apikey: env.SUPABASE_PUBLISHABLE_KEY!, 'content-type': 'application/json' }, body: JSON.stringify({ state: r.state }) }); } catch { /* espelho no banco é best-effort */ }
       }
-      return json({ state: await getState(env), mode: await getConfig(env, 'mode', 'conservative'), ...(integ ? { integrity: integ } : {}) });
+      return json({ state: await getState(env), mode: await getConfig(env, 'mode', 'conservative'), ...(integ ? { integrity: integ } : {}), ...(revoked ? { revoked } : {}) });
+    }
+    if (pathname === '/api/lea/devices' && m === 'GET') {
+      const devs = await lea<LeaDeviceRec[]>(env, 'devices');
+      return json({ devices: devs.map((d) => ({ ...d, online: Date.now() - d.lastSeen < 120_000 })), scriptSha: LEA_SCRIPT_SHA, policySha: LEA_POLICY_SHA });
+    }
+    if (pathname === '/api/lea/pair' && m === 'POST') {
+      await assertActive(env);
+      const b = await body<{ label?: string; roots?: unknown }>(req);
+      const label = String(b.label ?? '').trim().slice(0, 40);
+      const roots = Array.isArray(b.roots) ? (b.roots as unknown[]).map((r) => String(r).trim().replace(/[\\/]+$/, '')) : [];
+      if (!label) throw new HttpError(400, 'Dê um nome ao PC.');
+      if (!roots.length || roots.length > 5 || !roots.every(rootOk)) throw new HttpError(400, 'Informe de 1 a 5 pastas de projetos (ex.: C:\\Projetos). Unidade inteira, Windows, Program Files e AppData são recusados.');
+      const code = pairCode(); await once.put(env, `pair:${await sha256(code)}`, { label, roots }, 10 * 60_000);
+      await aud('lea.pair.create', `${label}: ${roots.join(', ')}`);
+      return json({ code, expiresInSec: 600, roots });
+    }
+    const ld = pathname.match(/^\/api\/lea\/devices\/([\w-]+)$/);
+    if (ld && (m === 'DELETE' || m === 'POST')) {
+      if (m === 'DELETE') { const okk = await lea<boolean>(env, 'setDevice', ld[1]!, { revoked: true }); await aud('lea.device.revoke', ld[1]!); return json({ ok: okk }); }
+      const b = await body<{ paused?: boolean; roots?: string[] }>(req); const patch: { paused?: boolean; roots?: string[] } = {};
+      if (typeof b.paused === 'boolean') patch.paused = b.paused;
+      if (b.roots !== undefined) { if (!Array.isArray(b.roots) || !b.roots.length || b.roots.length > 5 || !b.roots.every((r) => rootOk(String(r)))) throw new HttpError(400, 'Pastas inválidas.'); patch.roots = b.roots.map(String); }
+      const okk = await lea<boolean>(env, 'setDevice', ld[1]!, patch); await aud('lea.device.update', `${ld[1]} ${JSON.stringify(patch)}`); return json({ ok: okk });
+    }
+    if (pathname === '/api/browser/grants' && m === 'POST') {
+      await assertActive(env);
+      const b = await body<{ label?: string; domains?: unknown; days?: number }>(req);
+      const label = String(b.label ?? '').trim().slice(0, 40); const domains = Array.isArray(b.domains) ? (b.domains as unknown[]).map((d) => String(d).trim().toLowerCase()) : [];
+      if (!label) throw new HttpError(400, 'Dê um nome ao login (ex.: Meu GitHub).');
+      if (!domains.length || domains.length > 4 || !domains.every((d) => DOMAIN_RE.test(d))) throw new HttpError(400, 'Informe de 1 a 4 domínios (ex.: github.com), sem IP nem localhost.');
+      const days = Math.max(1, Math.min(14, Math.floor(Number(b.days) || 7)));
+      const code = pairCode(); await once.put(env, `bgrant:${await sha256(code)}`, { label, domains, days }, 15 * 60_000);
+      await aud('browser.grant.create', `${label}: ${domains.join(', ')} (${days}d)`);
+      return json({ code, expiresInSec: 900, domains, days });
+    }
+    if (pathname === '/api/browser/sessions' && m === 'GET') return json((await readAll<BrowserSessionMeta>(env, 'config:bsess:')).map((x) => ({ ...x, expired: x.expiresAt < Date.now() })));
+    const bs = pathname.match(/^\/api\/browser\/sessions\/([\w-]+)$/);
+    if (bs && m === 'DELETE') {
+      const meta = await getConfig<BrowserSessionMeta | null>(env, `bsess:${bs[1]}`, null);
+      if (meta) await env.VAULT.put(`config:bsess:${bs[1]}`, JSON.stringify({ ...meta, status: 'revoked' }));
+      await env.VAULT.delete(`secret:bsess:${bs[1]}`); await aud('browser.session.revoke', bs[1]!); return json({ ok: true });
     }
     if (pathname === '/api/policy' && m === 'GET') return json({ mode: await getConfig(env, 'mode', 'conservative'), rules: await getConfig<PolicyRule[]>(env, 'rules', []), disabledTools: await getConfig<string[]>(env, 'disabledTools', []), llm: await getLlm(env), models: (await import('@uob/security')).LLM_MODELS });
     if (pathname === '/api/policy' && m === 'POST') { // somente o proprietário: nem o orquestrador, nem agentes, nem a IA chegam aqui
@@ -475,7 +655,7 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
       return json({ state: await getState(env), mode: await getConfig(env, 'mode', 'conservative'), tasks: { total: tasks.length, running: tasks.filter((t) => t.state === 'running').length, awaiting: tasks.filter((t) => t.state === 'awaiting_approval').length, failed: tasks.filter((t) => t.state === 'failed' || t.state === 'intervention_required').length, done: tasks.filter((t) => t.state === 'done').length },
         approvals: steps.filter(({ s }) => s.status === 'awaiting_approval').map(({ t, s }) => ({ taskId: t.id, taskTitle: t.title, stepId: s.id, tool: s.tool, risk: s.risk, reason: s.reason, params: s.params })),
         recent: tasks.slice(0, 8).map((t) => ({ id: t.id, title: t.title, state: t.state, at: t.updatedAt, origin: t.origin })),
-        usage: { today: dayU, month: monU, llm }, connections: conns, accounts: (await listAccounts(env)).map((a) => ({ label: a.label, status: a.status, used: a.projectCount, limit: a.projectLimit })), bindings: await readAll<ProjectBinding>(env, 'binding:') });
+        sovereign: await sovereignView(env), usage: { today: dayU, month: monU, llm }, connections: conns, accounts: (await listAccounts(env)).map((a) => ({ label: a.label, status: a.status, used: a.projectCount, limit: a.projectLimit })), bindings: await readAll<ProjectBinding>(env, 'binding:') });
     }
     if (pathname === '/api/tasks' && m === 'GET') {
       const all = await listTasks(env);
@@ -521,6 +701,25 @@ export async function handle(req: Request, env: Env, fetcher: typeof fetch = fet
 }
 
 /** Cron: retoma tarefas interrompidas ou aguardando operações longas (deploy). Sem sessão do proprietário, a auditoria fica pendente na tarefa e é gravada no próximo acesso. */
+/** Auditor independente: Worker separado, com segredo próprio (HMAC). Só pode OBSERVAR e ENDURECER (→ EMERGENCY_LOCKDOWN); nunca reativa. */
+async function auditorEndpoint(req: Request, env: Env, pathname: string): Promise<Response> {
+  if (!env.AUDITOR_KEY) throw new HttpError(503, 'Auditor não configurado.');
+  const url = new URL(req.url); const text = req.method === 'POST' ? await req.text() : ''; if (text.length > 4000) throw new HttpError(413, 'grande demais');
+  const ts = Number(req.headers.get('x-uob-ts') ?? 0); const sig = req.headers.get('x-uob-sig') ?? '';
+  const want = await hmacHex(env.AUDITOR_KEY, `${ts}.${req.method}.${pathname}${url.search}.${text}`);
+  if (!ts || Math.abs(Date.now() - ts) > 60_000 || !safeEqual(sig, want)) throw new HttpError(401, 'Assinatura inválida.');
+  const sign = async (payload: string) => { const t = Date.now(); return new Response(payload, { headers: { 'content-type': 'application/json', 'x-uob-ts': String(t), 'x-uob-sig': await hmacHex(env.AUDITOR_KEY!, `${t}.${payload}`) } }); };
+  if (pathname === '/api/auditor/witness') {
+    const from = Math.max(0, Number(url.searchParams.get('from') ?? 0) | 0);
+    const rec = await readSov(env); const led = (await sovCall(env, { op: 'ledger', from, limit: 200 })) as { entries: unknown[]; head: { seq: number; hash: string } };
+    await env.VAULT.put('config:auditor', JSON.stringify({ at: Date.now(), headSeq: led.head.seq }));
+    return sign(JSON.stringify({ rec, externalLock: externalLock(env), constitutionSha: await sha256(CONSTITUTION_TEXT), expectedConstitution: env.CONSTITUTION_HASH ?? CONSTITUTION_SHA, ledger: led, at: Date.now() }));
+  }
+  if (req.method !== 'POST') throw new HttpError(405, 'POST');
+  const b = JSON.parse(text || '{}') as { reason?: string };
+  const rec = (await sovCall(env, { op: 'restrict', to: 'EMERGENCY_LOCKDOWN', actor: 'auditor', extra: { reason: String(b.reason ?? 'sem motivo').slice(0, 300) } })) as SovRecord;
+  return sign(JSON.stringify({ state: rec.state, version: rec.version }));
+}
 export async function resume(env: Env, fetcher: typeof fetch = fetch): Promise<number> {
   let n = 0;
   for (const t of await listTasks(env)) if (t.state === 'running') { await runTask(env, fetcher, t, null); n++; }

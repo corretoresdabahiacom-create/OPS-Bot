@@ -1,0 +1,629 @@
+{
+  "roots": [
+    "C:\\Projetos"
+  ],
+  "cmd": [
+    {
+      "exe": "git",
+      "args": [
+        "status"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "status",
+        "-s"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "diff",
+        "--stat",
+        "src/a.ts"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "log",
+        "--oneline",
+        "-n",
+        "5"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "log",
+        "--max-count=3"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "show",
+        "HEAD"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "branch"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "branch",
+        "--show-current"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "branch",
+        "feat/x"
+      ],
+      "cls": "write"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "add",
+        "."
+      ],
+      "cls": "write"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "add",
+        ".env"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "commit",
+        "-m",
+        "fix: a; b | c"
+      ],
+      "cls": "write"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "commit",
+        "-m"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "checkout",
+        "-b",
+        "feat/y"
+      ],
+      "cls": "write"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "push"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "push",
+        "--force"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "reset",
+        "--hard"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "clean",
+        "-fd"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "config",
+        "user.name",
+        "x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "-c",
+        "core.sshCommand=x",
+        "status"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "fetch",
+        "--prune"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "pull",
+        "--ff-only"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "git",
+      "args": [
+        "stash",
+        "list"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "ci"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "ci",
+        "--ignore-scripts"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "install",
+        "left-pad"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "install",
+        "-g",
+        "x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "install",
+        "a@^1.0.0"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "test"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "run",
+        "build"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "run",
+        "deploy"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "run",
+        "build",
+        "--",
+        "--x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "publish"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "ls",
+        "--depth=0"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "audit",
+        "--json"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "npm",
+      "args": [
+        "exec",
+        "x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npm.cmd",
+      "args": [
+        "ci"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "npx",
+      "args": [
+        "--no-install",
+        "tsc",
+        "--noEmit"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "npx",
+      "args": [
+        "tsc"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npx",
+      "args": [
+        "--no-install",
+        "cowsay"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "npx",
+      "args": [
+        "--no-install",
+        "vitest",
+        "run"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "node",
+      "args": [
+        "index.js"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "node",
+      "args": [
+        "-e",
+        "x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "node",
+      "args": [
+        "../x.js"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "node",
+      "args": [
+        "--version"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "python",
+      "args": [
+        "-m",
+        "pytest",
+        "-q"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "python",
+      "args": [
+        "-c",
+        "x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "py",
+      "args": [
+        "--version"
+      ],
+      "cls": "read"
+    },
+    {
+      "exe": "dotnet",
+      "args": [
+        "build",
+        "-c",
+        "Release"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "dotnet",
+      "args": [
+        "test"
+      ],
+      "cls": "exec"
+    },
+    {
+      "exe": "dotnet",
+      "args": [
+        "publish"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "powershell",
+      "args": [
+        "-Command",
+        "x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "curl",
+      "args": [
+        "http://x"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "cmd",
+      "args": [
+        "/c",
+        "dir"
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "rm",
+      "args": [
+        "-rf",
+        "."
+      ],
+      "cls": "denied"
+    },
+    {
+      "exe": "C:/Windows/System32/git.exe",
+      "args": [
+        "status"
+      ],
+      "cls": "denied"
+    }
+  ],
+  "job": [
+    {
+      "job": {
+        "kind": "file.read",
+        "cwd": "C:\\Projetos\\app",
+        "path": "src/a.ts"
+      },
+      "cls": "read"
+    },
+    {
+      "job": {
+        "kind": "file.read",
+        "cwd": "C:\\Projetos\\app",
+        "path": ".env"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "file.read",
+        "cwd": "C:\\Projetos\\app",
+        "path": "..\\x"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "file.read",
+        "cwd": "C:\\Projetos\\app",
+        "path": "C:\\x"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "file.read",
+        "cwd": "C:\\Projetos\\app",
+        "path": "a/id_rsa"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "file.write",
+        "cwd": "C:\\Projetos\\app",
+        "path": "src/a.ts",
+        "content": "ok"
+      },
+      "cls": "write"
+    },
+    {
+      "job": {
+        "kind": "file.write",
+        "cwd": "C:\\Projetos\\app",
+        "path": "run.ps1",
+        "content": "x"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "file.write",
+        "cwd": "C:\\Projetos\\app",
+        "path": ".git/config",
+        "content": "x"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "file.write",
+        "cwd": "C:\\Projetos\\app",
+        "path": "node_modules/x.js",
+        "content": "x"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "file.write",
+        "cwd": "C:\\Projetos\\app",
+        "path": "README",
+        "content": "ok"
+      },
+      "cls": "write"
+    },
+    {
+      "job": {
+        "kind": "dir.list",
+        "cwd": "C:\\Projetos\\app"
+      },
+      "cls": "read"
+    },
+    {
+      "job": {
+        "kind": "dir.list",
+        "cwd": "C:\\Projetos\\app",
+        "path": "src"
+      },
+      "cls": "read"
+    },
+    {
+      "job": {
+        "kind": "dir.list",
+        "cwd": "C:\\Projetos\\app",
+        "path": ".ssh"
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "cmd",
+        "cwd": "C:\\Windows",
+        "exe": "git",
+        "args": [
+          "status"
+        ]
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "cmd",
+        "cwd": "D:\\x",
+        "exe": "git",
+        "args": [
+          "status"
+        ]
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "cmd",
+        "cwd": "\\\\srv\\share",
+        "exe": "git",
+        "args": [
+          "status"
+        ]
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "cmd",
+        "cwd": "C:\\Projetos\\..\\Windows",
+        "exe": "git",
+        "args": [
+          "status"
+        ]
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "cmd",
+        "cwd": "C:\\Projetos\\app",
+        "exe": "git",
+        "args": [
+          "status; rm x"
+        ]
+      },
+      "cls": "denied"
+    },
+    {
+      "job": {
+        "kind": "cmd",
+        "cwd": "C:\\Projetos\\app",
+        "exe": "git",
+        "args": [
+          "status"
+        ]
+      },
+      "cls": "read"
+    }
+  ]
+}

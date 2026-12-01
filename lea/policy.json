@@ -1,0 +1,566 @@
+{
+  "version": 1,
+  "kinds": {
+    "path": "^[\\w .@()+,=#\\-/\\\\]{1,200}$",
+    "ref": "^[\\w][\\w./@^~-]{0,100}$",
+    "pkg": "^(@[\\w.-]+/)?[\\w.-]+(@[\\w.~*=-]+)?$",
+    "script": "^[\\w:-]{1,40}$",
+    "text": "^[^\\u0000-\\u001f]{1,300}$",
+    "num": "^\\d{1,4}$",
+    "free": "^[\\w@./:=,\\\\-]{1,100}$"
+  },
+  "redact": [
+    "gh[pousr]_[A-Za-z0-9]{20,}",
+    "github_pat_[A-Za-z0-9_]{20,}",
+    "sk-[A-Za-z0-9-_]{20,}",
+    "sb_secret_[A-Za-z0-9_-]{10,}",
+    "sbp_[A-Za-z0-9_]{20,}",
+    "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
+    "(?<=(?:password|passwd|secret|token|api[_-]?key)\\s*[=:]\\s*)[\"']?[^\\s\"']+"
+  ],
+  "maxWrite": 200000,
+  "maxArgs": 40,
+  "sensitive": [
+    "(^|/)\\.env[^/]*$",
+    "(^|/)\\.(ssh|aws|gnupg|azure|kube)(/|$)",
+    "(^|/)\\.(npmrc|netrc|git-credentials|pypirc)$",
+    "(^|/)id_(rsa|ed25519|ecdsa|dsa)[^/]*$",
+    "\\.(pem|key|pfx|p12|kdbx|ppk|jks)$",
+    "(^|/)(credentials?|secrets?)[^/]*$",
+    "(^|/)appdata(/|$)",
+    "(^|/)uob-lea(/|$)",
+    "(^|/)\\.dev\\.vars$"
+  ],
+  "writeDenyExt": [
+    "ps1",
+    "psm1",
+    "bat",
+    "cmd",
+    "exe",
+    "dll",
+    "msi",
+    "vbs",
+    "vbe",
+    "lnk",
+    "reg",
+    "scr",
+    "com",
+    "jar",
+    "sh"
+  ],
+  "exes": {
+    "git": {
+      "rules": [
+        {
+          "sub": [
+            "status"
+          ],
+          "cls": "read",
+          "flags": [
+            "-s",
+            "--short",
+            "-b",
+            "--branch",
+            "--porcelain",
+            "-uno"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "diff"
+          ],
+          "cls": "read",
+          "flags": [
+            "--stat",
+            "--name-only",
+            "--name-status",
+            "--cached",
+            "--staged",
+            "-w",
+            "--no-color"
+          ],
+          "maxPos": 3,
+          "pos": "path"
+        },
+        {
+          "sub": [
+            "log"
+          ],
+          "cls": "read",
+          "flags": [
+            "--oneline",
+            "--stat",
+            "--graph",
+            "--decorate",
+            "--name-only",
+            "--no-color",
+            "--max-count="
+          ],
+          "valueFlags": {
+            "-n": "num"
+          },
+          "maxPos": 2,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "show"
+          ],
+          "cls": "read",
+          "flags": [
+            "--stat",
+            "--name-only",
+            "--no-color"
+          ],
+          "maxPos": 1,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "branch"
+          ],
+          "cls": "read",
+          "flags": [
+            "--show-current",
+            "-a",
+            "-r",
+            "-v"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "branch"
+          ],
+          "cls": "write",
+          "maxPos": 1,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "rev-parse"
+          ],
+          "cls": "read",
+          "flags": [
+            "--abbrev-ref",
+            "--short",
+            "--show-toplevel",
+            "--is-inside-work-tree"
+          ],
+          "maxPos": 2,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "ls-files"
+          ],
+          "cls": "read",
+          "flags": [
+            "-m",
+            "-o",
+            "--others",
+            "--exclude-standard"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "remote"
+          ],
+          "cls": "read",
+          "flags": [
+            "-v"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "tag"
+          ],
+          "cls": "read",
+          "flags": [
+            "-l"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "tag"
+          ],
+          "cls": "write",
+          "maxPos": 1,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "fetch"
+          ],
+          "cls": "exec",
+          "flags": [
+            "--prune",
+            "--all"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "pull"
+          ],
+          "cls": "exec",
+          "flags": [
+            "--ff-only"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "add"
+          ],
+          "cls": "write",
+          "flags": [
+            "-A",
+            "--all",
+            "-u"
+          ],
+          "maxPos": 20,
+          "pos": "path"
+        },
+        {
+          "sub": [
+            "commit"
+          ],
+          "cls": "write",
+          "flags": [
+            "-a"
+          ],
+          "valueFlags": {
+            "-m": "text"
+          },
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "checkout"
+          ],
+          "cls": "write",
+          "valueFlags": {
+            "-b": "ref"
+          },
+          "maxPos": 1,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "switch"
+          ],
+          "cls": "write",
+          "valueFlags": {
+            "-c": "ref"
+          },
+          "maxPos": 1,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "merge"
+          ],
+          "cls": "write",
+          "flags": [
+            "--no-ff",
+            "--ff-only",
+            "--abort"
+          ],
+          "maxPos": 1,
+          "pos": "ref"
+        },
+        {
+          "sub": [
+            "stash"
+          ],
+          "cls": "read",
+          "flags": [
+            "list"
+          ],
+          "maxPos": 0
+        }
+      ]
+    },
+    "npm": {
+      "rules": [
+        {
+          "sub": [
+            "ls"
+          ],
+          "cls": "read",
+          "flags": [
+            "--depth=",
+            "--json",
+            "--all"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "list"
+          ],
+          "cls": "read",
+          "flags": [
+            "--depth=",
+            "--json",
+            "--all"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "outdated"
+          ],
+          "cls": "read",
+          "flags": [
+            "--json"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "audit"
+          ],
+          "cls": "read",
+          "flags": [
+            "--json",
+            "--omit=dev"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "--version"
+          ],
+          "cls": "read",
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "ci"
+          ],
+          "cls": "exec",
+          "flags": [
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund"
+          ],
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "install"
+          ],
+          "cls": "exec",
+          "flags": [
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--save-dev",
+            "-D",
+            "--save-exact"
+          ],
+          "maxPos": 6,
+          "pos": "pkg"
+        },
+        {
+          "sub": [
+            "i"
+          ],
+          "cls": "exec",
+          "flags": [
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--save-dev",
+            "-D",
+            "--save-exact"
+          ],
+          "maxPos": 6,
+          "pos": "pkg"
+        },
+        {
+          "sub": [
+            "test"
+          ],
+          "cls": "exec",
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "run"
+          ],
+          "cls": "exec",
+          "maxPos": 1,
+          "pos": "script",
+          "deny": [
+            "publish",
+            "prepublish",
+            "deploy",
+            "release",
+            "postinstall",
+            "preinstall",
+            "login"
+          ]
+        }
+      ]
+    },
+    "npx": {
+      "rules": [
+        {
+          "sub": [],
+          "cls": "exec",
+          "requireFirst": "--no-install",
+          "tools": [
+            "tsc",
+            "vitest",
+            "eslint",
+            "prettier",
+            "vite",
+            "tsx",
+            "jest"
+          ],
+          "maxPos": 12,
+          "pos": "free"
+        }
+      ]
+    },
+    "node": {
+      "rules": [
+        {
+          "sub": [
+            "--version"
+          ],
+          "cls": "read",
+          "maxPos": 0
+        },
+        {
+          "sub": [],
+          "cls": "exec",
+          "maxPos": 1,
+          "pos": "path"
+        }
+      ]
+    },
+    "python": {
+      "rules": [
+        {
+          "sub": [
+            "--version"
+          ],
+          "cls": "read",
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "-m",
+            "pytest"
+          ],
+          "cls": "exec",
+          "maxPos": 8,
+          "pos": "free"
+        },
+        {
+          "sub": [
+            "-m",
+            "unittest"
+          ],
+          "cls": "exec",
+          "maxPos": 8,
+          "pos": "free"
+        },
+        {
+          "sub": [],
+          "cls": "exec",
+          "maxPos": 1,
+          "pos": "path"
+        }
+      ]
+    },
+    "dotnet": {
+      "rules": [
+        {
+          "sub": [
+            "--info"
+          ],
+          "cls": "read",
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "build"
+          ],
+          "cls": "exec",
+          "flags": [
+            "--no-restore",
+            "-c",
+            "Release",
+            "Debug"
+          ],
+          "maxPos": 2,
+          "pos": "free"
+        },
+        {
+          "sub": [
+            "test"
+          ],
+          "cls": "exec",
+          "flags": [
+            "--no-restore",
+            "--no-build"
+          ],
+          "maxPos": 2,
+          "pos": "free"
+        },
+        {
+          "sub": [
+            "restore"
+          ],
+          "cls": "exec",
+          "maxPos": 1,
+          "pos": "path"
+        }
+      ]
+    },
+    "py": {
+      "rules": [
+        {
+          "sub": [
+            "--version"
+          ],
+          "cls": "read",
+          "maxPos": 0
+        },
+        {
+          "sub": [
+            "-m",
+            "pytest"
+          ],
+          "cls": "exec",
+          "maxPos": 8,
+          "pos": "free"
+        },
+        {
+          "sub": [
+            "-m",
+            "unittest"
+          ],
+          "cls": "exec",
+          "maxPos": 8,
+          "pos": "free"
+        },
+        {
+          "sub": [],
+          "cls": "exec",
+          "maxPos": 1,
+          "pos": "path"
+        }
+      ]
+    }
+  }
+}

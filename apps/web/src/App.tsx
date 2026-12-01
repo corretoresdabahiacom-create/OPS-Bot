@@ -4,7 +4,7 @@ import { Chat, Tasks } from './Chat';
 import SupabaseAccounts from './SupabaseAccounts';
 import { Approvals, Card, Dashboard, Settings, Sovereign, STATE_COLOR, useOverview } from './Admin';
 import { sb } from './supabase';
-import { api } from './api';
+import { Lea } from './Lea';
 
 interface DbAudit { seq: number; at: string; actor: string; action: string; resource: string; result: string; hash: string }
 const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
@@ -54,31 +54,6 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
         {tab === 'sovereign' && <Sovereign onChanged={() => undefined} />}
         {tab === 'settings' && <Settings />}
       </main>
-    </div>
-  );
-}
-
-function Lea() {
-  const [exe, setExe] = useState('git'); const [args, setArgs] = useState('status'); const [cwd, setCwd] = useState('C:\\Projetos\\app'); const [root, setRoot] = useState('C:\\Projetos');
-  const [res, setRes] = useState<{ ok: boolean; reasons: string[] } | null>(null); const [err, setErr] = useState('');
-  const check = async () => { setErr(''); try { setRes(await api('/api/lea/validate', 'POST', { executable: exe, args: args.split(/\s+/).filter(Boolean), cwd, allowedRoots: [root] })); } catch (e) { setErr((e as Error).message); } };
-  return (
-    <div className="grid lg:grid-cols-2 gap-5">
-      <Card title="VALIDADOR DE COMANDOS · POWERSHELL">
-        <div className="space-y-3 text-xs font-mono">
-          <label className="flex flex-col gap-1">Executável<input value={exe} onChange={(e) => setExe(e.target.value)} /></label>
-          <label className="flex flex-col gap-1">Argumentos<input value={args} onChange={(e) => setArgs(e.target.value)} /></label>
-          <label className="flex flex-col gap-1">Diretório de execução<input value={cwd} onChange={(e) => setCwd(e.target.value)} /></label>
-          <label className="flex flex-col gap-1">Raiz autorizada<input value={root} onChange={(e) => setRoot(e.target.value)} /></label>
-          <button onClick={check} className="w-full font-display tracking-widest py-3 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10">VALIDAR</button>
-        </div>
-      </Card>
-      <Card title="RESULTADO">
-        {err && <p role="alert" className="text-alert font-mono text-sm">✕ {err}</p>}
-        {!res ? <p className="text-slate-500 text-sm font-mono">O agente local (LEA, Windows) ainda não está instalado. Esta validação aplica as mesmas regras que ele aplicará e recusa tudo quando o sistema não está Ativo.</p> :
-          res.ok ? <p className="font-display text-acid text-lg">✓ COMANDO PERMITIDO <span className="block font-mono text-xs text-slate-400 mt-2">Ainda exige aprovação vinculada antes de executar.</span></p> :
-            <ul className="space-y-1 font-mono text-sm text-alert">{res.reasons.map((r) => <li key={r}>✕ {r}</li>)}</ul>}
-      </Card>
     </div>
   );
 }

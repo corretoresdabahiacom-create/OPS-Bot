@@ -58,3 +58,14 @@ Pacote `@uob/engine` + `apps/api/src/tools.ts`.
 - Claude: chave só no cofre; modelo, teto diário e teto mensal de tokens configuráveis pelo dono; uso contabilizado.
 - Testes obrigatórios: suíte "SOBERANIA" (34 testes na API, com verificação por mutação: desligar cada proteção faz o teste falhar).
 - **Lacunas honestas**: serviço LEA (Windows) inexistente; revogação de sessões Supabase em DISABLED não é possível com as credenciais atuais; não há caminho administrativo independente do Worker; KV não é transacional; um único agente (sem auditor independente); Cloudflare Queues/Workflows não usados.
+
+## Fase 12 — Soberania reforçada, LEA e login assistido (implementado)
+- **Estado atômico**: Durable Object `SovereignDO` (SQLite) guarda o estado soberano com CAS por versão, ledger encadeado por hash e tokens de uso único. Conflito ⇒ 409. Sem o binding `STATE` o sistema cai no KV legado (não atômico) e a tela avisa.
+- **Revogação de sessões**: ao virar DISABLED/EMERGENCY_LOCKDOWN o servidor grava `revokedBefore`; todo JWT emitido antes é recusado (401, a UI sai sozinha) e o `/auth/v1/logout?scope=global` é chamado para o dono que agiu.
+- **Caminho independente do Worker (break-glass)**: `breakglass.bat`/`scripts/breakglass.mjs` gravam o secret `EXTERNAL_LOCK` pela API da Cloudflare, a partir do seu PC. Persiste LOCKDOWN; o painel não consegue limpar.
+- **Auditor independente**: Worker separado (`apps/auditor`) com chave HMAC própria, Constituição fixada por hash e verificação do ledger. Só pode ESCALAR para EMERGENCY_LOCKDOWN, nunca reativar.
+- **LEA (Windows/PowerShell 5.1)**: `lea/lea.ps1` + `lea/policy.json` (mesma política em TS e PS, com `selftest`). Classes read/exec/write/denied, pastas autorizadas por dispositivo, jobs de entrega única e revalidados no servidor, recusa tudo fora de ACTIVE. Ferramentas `lea.read` (R1) e `lea.run` (R2, com aprovação).
+- **Login assistido**: você entra no site no seu PC (`lea/login.mjs`); só cookies dos domínios concedidos sobem, cifrados no cofre, com validade; o runner efêmero usa ticket de 5 min, uso único; apenas repositórios privados.
+- Testes: 157 passando (+8 de Postgres exigem `UOB_TEST_PG`); mutações das proteções detectadas (CAS, revogação, trava externa, kill switch do LEA, ticket, auditor, restrict, revalidação de job, filtro de domínio).
+- **Limitações honestas**: o `lea.ps1` não pôde ser executado onde foi escrito (sem PowerShell) — rode `.\lea.ps1 selftest` no Windows antes de usar; refresh tokens do Supabase só são revogados para o dono que acionou (a trava externa não os revoga); o auditor precisa de deploy com `AUDITOR_KEY`; o ticket do login aparece nos inputs do workflow (por isso só repos privados); limites do plano gratuito do Durable Object se aplicam.
+- **Pendente**: aprovação pelo celular, vigia automático, criação automática de projeto Supabase.

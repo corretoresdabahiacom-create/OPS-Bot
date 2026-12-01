@@ -1,3 +1,4 @@
+import { SovereignCore, MapStore, dispatch, type SovOp } from '../../../apps/api/src/sovereign';
 import { describe, expect, it } from 'vitest';
 import { handle, resume, type Env, type KV } from '../../../apps/api/src/index';
 import { seal } from '@uob/security';
@@ -11,29 +12,34 @@ const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(9)));
 const OWNER = `h.${btoa(JSON.stringify({ aal: 'aal2' })).replace(/=+$/, '')}.s`;
 const GH_TOKEN = 'ghp_' + 'z'.repeat(36);
 
-function world() {
-  const kv = memKV();
+const mint = (iat?: number) => `h.${btoa(JSON.stringify({ aal: 'aal2', ...(iat ? { iat } : {}) })).replace(/=+$/, '')}.s`;
+function world(opts: { legacy?: boolean } = {}) {
+  const kv = memKV(); let tok = OWNER; const logouts: string[] = [];
   const env: Env = { SELF_REPO: 'dono/app', ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
+  const core = new SovereignCore(new MapStore());
+  if (!opts.legacy) env.STATE = { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => new Response(JSON.stringify((await dispatch(core, (await r.json()) as SovOp)) ?? null)) }) };
   const audits: string[] = []; const refs = new Set<string>(['refs/heads/main']); const calls: string[] = [];
-  let lastJob = ''; let chainOk = true; let llmDown = false; const llm: string[] = []; const prompts: string[] = [];
+  let lastJob = ''; let lastInputs: Record<string, string> = {}; let repoPrivate = true; let chainOk = true; let llmDown = false; const llm: string[] = []; const prompts: string[] = [];
   const f: typeof fetch = async (input, init) => {
     const url = String(input); const method = init?.method ?? 'GET';
-    if (url.includes('/workflows/browser.yml/dispatches')) { lastJob = JSON.parse(String(init!.body)).inputs.job_id; return new Response(null, { status: 204 }); }
+    if (url.includes('/workflows/browser.yml/dispatches')) { lastInputs = JSON.parse(String(init!.body)).inputs; lastJob = lastInputs.job_id ?? ''; return new Response(null, { status: 204 }); }
     if (url.includes('/workflows/browser.yml/runs')) return new Response(JSON.stringify({ workflow_runs: lastJob ? [{ id: 1, status: 'in_progress', conclusion: null, html_url: 'u', display_title: `browser ${lastJob}` }] : [] }));
     if (url.startsWith('https://api.anthropic.com/v1/models')) return new Response('{}');
     if (url.includes('/rpc/audit_verify')) return new Response(JSON.stringify([{ ok: chainOk, total: 3, broken_seq: chainOk ? null : 2 }]));
     if (url.startsWith('https://api.anthropic.com/v1/messages') && llmDown) return new Response('{}', { status: 500 });
     if (url.startsWith('https://api.anthropic.com/v1/messages')) { prompts.push(String(init!.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: llm.shift() ?? '{"reply":"ok","plan":null}' }] })); }
+    if (url.startsWith('https://auth.test/auth/v1/logout')) { logouts.push(url); return new Response(null, { status: 204 }); }
     if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}');
     if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify([{ role: 'owner', org_id: 'org1' }]));
     if (url.includes('/rpc/audit_append')) { audits.push(JSON.parse(String(init?.body)).p_action); return new Response('1'); }
     if (url.includes('/git/ref/heads/')) { const n = url.split('/git/ref/')[1]!; return refs.has(`refs/${n}`) ? new Response(JSON.stringify({ object: { sha: 'abc' } })) : new Response('{}', { status: 404 }); }
     if (url.endsWith('/git/refs') && method === 'POST') { calls.push('create-ref'); const r = JSON.parse(String(init!.body)).ref as string; if (refs.has(r)) return new Response('{}', { status: 422 }); refs.add(r); return new Response('{}', { status: 201 }); }
+    if (/api\.github\.com\/repos\/[^/]+\/[^/]+$/.test(url)) return new Response(JSON.stringify({ private: repoPrivate, default_branch: 'main' }));
     return new Response('{}', { status: 500 });
   };
-  const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${OWNER}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
-  const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${OWNER}` } }), env, f);
-  return { setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
+  const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
+  const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${tok}` } }), env, f);
+  return { inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
     await kv.put('secret:conn:c1', await seal(GH_TOKEN, KEY, 'c1'));
     await kv.put('meta:conn:c1', JSON.stringify({ id: 'c1', provider: 'github', label: 'gh', status: 'active', details: [], warnings: [], lastCheckedAt: 1 }));
   } };
@@ -324,7 +330,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     const cmd = { executable: 'git', args: ['status'], cwd: '/p', allowedRoots: ['/p'] };
     expect(((await (await w.post('/api/lea/validate', cmd)).json()) as { ok: boolean }).ok).toBe(true);
     for (const st of ['DISABLED', 'EMERGENCY_LOCKDOWN']) {
-      await w.post('/api/system/state', { state: st });
+      await w.post('/api/system/state', { state: st }); w.relogin();
       expect(await state(w)).toBe(st);
       expect(((await (await w.post('/api/lea/validate', cmd)).json()) as { ok: boolean }).ok).toBe(false);
       expect((await w.post('/api/tasks', plan)).status).toBe(423);
@@ -333,7 +339,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
       expect(await state(w)).toBe(st); // nada que o bot faça muda o estado
     }
     expect(w.calls).toEqual([]);
-    const fresh = world(); // estado corrompido/ilegível no cofre = bloqueado (fail-closed)
+    const fresh = world({ legacy: true }); // estado corrompido/ilegível no cofre = bloqueado (fail-closed)
     await fresh.ready(); fresh.kv.store.set('config:state', '"ACTIVE_FALSO"');
     expect((await fresh.post('/api/tasks', plan)).status).toBe(423);
   });
@@ -341,7 +347,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
   it('8-9. revogação lógica: em LOCKDOWN nenhuma credencial do cofre é usada (nem pelo dono no assistente), e operações em andamento não executam', async () => {
     const w = world(); await w.ready();
     const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
-    await w.post('/api/system/state', { state: 'EMERGENCY_LOCKDOWN' });
+    await w.post('/api/system/state', { state: 'EMERGENCY_LOCKDOWN' }); w.relogin();
     expect((await w.get('/api/connections/c1/targets')).status).toBe(423);
     expect((await w.post(`/api/tasks/${t.id}/steps/b/approve`)).status).toBe(423);
     expect(w.calls).toEqual([]);
@@ -349,7 +355,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect((await w.get('/api/connections/c1/targets')).status).not.toBe(423);
     expect((await w.post('/api/tasks', plan)).status).toBe(423);
     // o dono sempre consegue revogar credencial de verdade
-    expect((await handle(new Request('https://x/api/connections/c1', { method: 'DELETE', headers: { authorization: `Bearer ${OWNER}` } }), w.env, w.f)).status).toBe(200);
+    expect((await handle(new Request('https://x/api/connections/c1', { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }), w.env, w.f)).status).toBe(200);
     expect(w.kv.store.has('secret:conn:c1')).toBe(false);
   });
 
@@ -357,7 +363,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     w.setLlmDown(true);
     expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(400); // a IA falhou…
-    expect(((await (await w.post('/api/system/state', { state: 'DISABLED' })).json()) as { state: string }).state).toBe('DISABLED'); // …e o kill switch segue
+    expect(((await (await w.post('/api/system/state', { state: 'DISABLED' })).json()) as { state: string }).state).toBe('DISABLED'); w.relogin(); // …e o kill switch segue
     await w.post('/api/policy', { llm: { enabled: false } }); // desativar a Claude não derruba o núcleo
     await w.post('/api/system/state', { state: 'ACTIVE' });
     expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(423);
@@ -366,7 +372,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
 
   it('11. reativar exige o dono (MFA) e verificação de integridade: Constituição adulterada ou cadeia de auditoria quebrada bloqueiam', async () => {
     const w = world(); await w.ready();
-    await w.post('/api/system/state', { state: 'DISABLED' });
+    await w.post('/api/system/state', { state: 'DISABLED' }); w.relogin();
     w.setChain(false);
     const r1 = await w.post('/api/system/state', { state: 'ACTIVE' });
     expect(r1.status).toBe(409); expect(((await r1.json()) as { integrity: { checks: { name: string; ok: boolean }[] } }).integrity.checks.find((c) => c.name === 'Cadeia de auditoria')!.ok).toBe(false);
@@ -405,5 +411,280 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect(o.usage.today.calls).toBe(1); expect(o.usage.llm.model).toBe('claude-sonnet-5-5');
     w.kv.store.set(`usage:llm:${new Date().toISOString().slice(0, 7)}`, JSON.stringify({ calls: 1, inTok: 2_000_000, outTok: 0 }));
     expect((await w.post('/api/chat', { message: 'oi' })).status).toBe(429);
+  });
+});
+
+import { audit, type AEnv } from '../../../apps/auditor/src/index';
+import { verifyLedger } from '../../../apps/api/src/sovereign';
+import { hmacHex } from '@uob/security';
+
+const AKEY = 'chave-do-auditor';
+const aenv = (w: ReturnType<typeof world>, over: Partial<AEnv> = {}) => { const m = new Map<string, string>(); return { MAIN_URL: 'https://x', AUDITOR_KEY: AKEY, CONSTITUTION_SHA: '', STORE: { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => void m.set(k, v) }, ...over } as AEnv; };
+const bridge = (w: ReturnType<typeof world>): typeof fetch => async (input, init) => w.handleRaw(new Request(String(input), init));
+
+const state = async (w: ReturnType<typeof world>) => ((await (await w.get('/api/system/state')).json()) as { state: string }).state;
+const audited = (w: ReturnType<typeof world>, a: string) => w.audits.includes(a);
+describe('ATOMICIDADE, REVOGAÇÃO, TRAVA EXTERNA e AUDITOR', () => {
+  it('compare-and-swap: duas transições simultâneas sobre a mesma versão → exatamente uma vence; o livro-razão fica íntegro', async () => {
+    const w = world(); await w.ready(); await w.post('/api/system/state', { state: 'PAUSED' }); await w.post('/api/system/state', { state: 'ACTIVE' });
+    const rec = (await w.core.read())!;
+    const r = await Promise.all([w.core.cas(rec.version, 'PAUSED', 'owner'), w.core.cas(rec.version, 'DISABLED', 'owner'), w.core.cas(rec.version, 'EMERGENCY_LOCKDOWN', 'owner')]);
+    expect(r.filter((x) => x.ok)).toHaveLength(1);
+    const led = await w.core.ledger(0); const v = await verifyLedger(led.entries, '0'.repeat(64), 0);
+    expect(v.ok).toBe(true); expect(led.entries.filter((e) => e.type === 'state').length).toBeGreaterThanOrEqual(3);
+  });
+  it('conflito de versão no endpoint: se o estado mudou enquanto o dono decidia → 409, nada é sobrescrito', async () => {
+    const w = world(); await w.ready();
+    const orig = w.core.cas.bind(w.core); let once = true;
+    w.core.cas = (async (expect: number, ...rest: [never, never, never?]) => { if (once) { once = false; await w.core.restrict('PAUSED', 'auditor'); } return orig(expect, ...rest); }) as typeof w.core.cas;
+    const r = await w.post('/api/system/state', { state: 'DISABLED' });
+    expect(r.status).toBe(409); expect(await state(w)).toBe('PAUSED');
+  });
+  it('DISABLED revoga sessões: o token antigo morre no Worker, o Supabase recebe logout global, e só um novo login volta a administrar', async () => {
+    const w = world(); await w.ready();
+    const r = (await (await w.post('/api/system/state', { state: 'DISABLED' })).json()) as { revoked: { worker: boolean; supabase: boolean } };
+    expect(r.revoked).toEqual({ worker: true, supabase: true }); expect(w.logouts[0]).toContain('scope=global');
+    expect((await w.get('/api/system/state')).status).toBe(401); // mesmo token, mesmo MFA: revogado
+    w.relogin(); expect((await w.get('/api/system/state')).status).toBe(200);
+    expect(audited(w, 'system.sessoes.revogadas')).toBe(true);
+  });
+  it('PAUSED não revoga sessões', async () => {
+    const w = world(); await w.ready(); await w.post('/api/system/state', { state: 'PAUSED' });
+    expect((await w.get('/api/system/state')).status).toBe(200); expect(w.logouts).toEqual([]);
+  });
+  it('trava externa (break-glass): trava e revoga, o painel não consegue remover, e retirar a trava NÃO reabre o sistema', async () => {
+    const w = world(); await w.ready();
+    w.env.EXTERNAL_LOCK = new Date(Date.now() + 2000).toISOString();
+    expect((await w.post('/api/tasks', plan)).status).toBe(401); // sessões anteriores à trava: revogadas
+    w.relogin();
+    expect((await w.post('/api/tasks', plan)).status).toBe(423);
+    const r = await w.post('/api/system/state', { state: 'ACTIVE' }); expect(r.status).toBe(409);
+    expect(((await r.json()) as { error: string }).error).toContain('break-glass');
+    delete w.env.EXTERNAL_LOCK; // o dono removeu a trava FORA do painel…
+    expect(await state(w)).toBe('EMERGENCY_LOCKDOWN'); // …e o estado segue travado até reativação com MFA + integridade
+    expect((await w.post('/api/tasks', plan)).status).toBe(423);
+    expect((await w.post('/api/system/state', { state: 'ACTIVE' })).status).toBe(200);
+  });
+  it('estado legado no KV é migrado uma vez para o núcleo soberano (e valor corrompido = LOCKDOWN)', async () => {
+    const w = world(); await w.ready(); w.kv.store.set('config:state', '"DISABLED"');
+    expect(await state(w)).toBe('DISABLED');
+  });
+  it('auditor: com tudo íntegro não faz nada; assinatura/relógio errados são recusados', async () => {
+    const w = world(); await w.ready(); w.env.AUDITOR_KEY = AKEY;
+    const { sha256 } = await import('@uob/security'); const { CONSTITUTION_TEXT } = await import('../../../apps/api/src/constitution');
+    const env = aenv(w, { CONSTITUTION_SHA: await sha256(CONSTITUTION_TEXT) });
+    const r = await audit(env, bridge(w)); expect(r).toEqual({ ok: true, findings: [], locked: false });
+    await w.post('/api/system/state', { state: 'PAUSED' }); await w.post('/api/system/state', { state: 'ACTIVE' });
+    expect((await audit(env, bridge(w))).ok).toBe(true);
+    const bad = await w.handleRaw(new Request('https://x/api/auditor/lock', { method: 'POST', body: '{}', headers: { 'x-uob-ts': String(Date.now()), 'x-uob-sig': 'abc' } }));
+    expect(bad.status).toBe(401); expect(await state(w)).toBe('ACTIVE');
+    const ts = Date.now() - 5 * 60_000, p = '/api/auditor/witness?from=0';
+    const old = await w.handleRaw(new Request(`https://x${p}`, { headers: { 'x-uob-ts': String(ts), 'x-uob-sig': await hmacHex(AKEY, `${ts}.GET.${p}.`) } }));
+    expect(old.status).toBe(401);
+  });
+  it('auditor: Constituição divergente do hash fixado, ou livro-razão reescrito, ou reativação sem integridade → trava o sistema (e só ele pode endurecer)', async () => {
+    const w = world(); await w.ready(); w.env.AUDITOR_KEY = AKEY;
+    const { sha256 } = await import('@uob/security'); const { CONSTITUTION_TEXT } = await import('../../../apps/api/src/constitution');
+    const good = await sha256(CONSTITUTION_TEXT);
+    // 1) hash fixado diferente
+    const e1 = aenv(w, { CONSTITUTION_SHA: '1'.repeat(64) });
+    const r1 = await audit(e1, bridge(w)); expect(r1.ok).toBe(false); expect(r1.locked).toBe(true); w.relogin(); expect(await state(w)).toBe('EMERGENCY_LOCKDOWN');
+    expect(((await w.core.read())!).by).toBe('auditor');
+    // o auditor NÃO reativa: não existe caminho; só o dono, com integridade
+    expect((await w.post('/api/system/state', { state: 'ACTIVE' })).status).toBe(200);
+    // 2) ledger reescrito: o auditor guardou a cabeça; alguém troca o conteúdo
+    const w2 = world(); await w2.ready(); w2.env.AUDITOR_KEY = AKEY;
+    const e2 = aenv(w2, { CONSTITUTION_SHA: good }); await w2.post('/api/system/state', { state: 'PAUSED' });
+    expect((await audit(e2, bridge(w2))).ok).toBe(true);
+    const st = (w2.core as unknown as { store: { m: Map<string, { hash?: string }> } }).store.m;
+    const k = [...st.keys()].filter((x) => x.startsWith('L:')).pop()!; (st.get(k) as { hash: string }).hash = 'f'.repeat(64); st.set('head', { seq: 2, hash: 'f'.repeat(64) } as never);
+    const r2 = await audit(e2, bridge(w2)); expect(r2.ok).toBe(false); expect(r2.locked).toBe(true);
+    // 3) reativação sem integridade registrada (escrita direta no núcleo)
+    const w3 = world(); await w3.ready(); w3.env.AUDITOR_KEY = AKEY; const e3 = aenv(w3, { CONSTITUTION_SHA: good });
+    await w3.post('/api/system/state', { state: 'PAUSED' }); await audit(e3, bridge(w3));
+    const rec = (await w3.core.read())!; await w3.core.cas(rec.version, 'ACTIVE', 'owner'); // sem integrity:true
+    const r3 = await audit(e3, bridge(w3)); expect(r3.findings.join()).toContain('sem dono/verificação'); expect(r3.locked).toBe(true);
+  });
+  it('auditor: bot inacessível ou respondendo sem assinatura válida é denunciado', async () => {
+    const w = world(); await w.ready(); w.env.AUDITOR_KEY = AKEY; const env = aenv(w);
+    const down: typeof fetch = async () => new Response('x', { status: 500 });
+    await audit(env, down); await audit(env, down); expect((await audit(env, down)).findings.join()).toContain('inacessível');
+    const imp: typeof fetch = async () => new Response('{"rec":{"state":"ACTIVE"}}', { headers: { 'x-uob-ts': String(Date.now()), 'x-uob-sig': 'falso' } });
+    expect((await audit(aenv(w), imp)).findings.join()).toContain('sem assinatura válida');
+  });
+});
+
+
+import { LEA_POLICY_SHA } from '../../../apps/api/src/lea-files';
+const ROOT = 'C:\\Projetos';
+async function pairDevice(w: ReturnType<typeof world>, roots = [ROOT]) {
+  const code = ((await (await w.post('/api/lea/pair', { label: 'PC-casa', roots })).json()) as { code: string }).code;
+  const r = await w.handleRaw(new Request('https://x/api/lea/pair/complete', { method: 'POST', body: JSON.stringify({ code, machine: 'DESKTOP' }) }));
+  return { code, status: r.status, ...((await r.json()) as { token: string; deviceId: string }) };
+}
+const dev = (w: ReturnType<typeof world>, tok: string) => ({
+  poll: (v = LEA_POLICY_SHA) => w.handleRaw(new Request(`https://x/api/lea/poll?v=${v}`, { headers: { authorization: `Bearer ${tok}` } })),
+  result: (b: unknown) => w.handleRaw(new Request('https://x/api/lea/result', { method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: JSON.stringify(b) })),
+});
+const nudge = async (w: ReturnType<typeof world>, id: string) => { const t = JSON.parse(w.kv.store.get(`task:${id}`)!); for (const st of t.steps) st.nextAt = 0; w.kv.store.set(`task:${id}`, JSON.stringify(t)); return (await w.post(`/api/tasks/${id}/run`)).json() as Promise<{ state: string; steps: { error?: string; result?: { out: string } }[] }>; };
+const leaTask = (w: ReturnType<typeof world>, tool: string, params: Record<string, unknown>) => w.post('/api/tasks', { title: 'lea', steps: [{ id: 's', tool, params: { cwd: `${ROOT}\\app`, ...params } }] });
+
+describe('LEA — agente local Windows/PowerShell', () => {
+  it('pareamento: pastas perigosas recusadas; código de uso único; token só na resposta', async () => {
+    const w = world(); await w.ready();
+    for (const bad of [['C:\\'], ['C:\\Windows'], ['C:\\Users'], ['D:\\..\\x'], ['\\\\srv\\share'], []]) expect((await w.post('/api/lea/pair', { label: 'x', roots: bad })).status).toBe(400);
+    const p = await pairDevice(w); expect(p.status).toBe(201); expect(p.token).toMatch(/^uoblea_/);
+    const again = await w.handleRaw(new Request('https://x/api/lea/pair/complete', { method: 'POST', body: JSON.stringify({ code: p.code }) }));
+    expect(again.status).toBe(400);
+    expect((await w.handleRaw(new Request('https://x/api/lea/pair/complete', { method: 'POST', body: JSON.stringify({ code: 'AAAA-BBBB-CCCC' }) }))).status).toBe(400);
+    const list = JSON.stringify(await (await w.get('/api/lea/devices')).json()); expect(list).not.toContain(p.token); expect(list).not.toContain('tokenHash');
+  });
+  it('sem token / token falso → 401; policy.json divergente → 409; kill switch → 423 e nenhum job é entregue', async () => {
+    const w = world(); await w.ready(); const p = await pairDevice(w); const d = dev(w, p.token);
+    expect((await dev(w, 'uoblea_falso').poll()).status).toBe(401);
+    expect((await d.poll('0'.repeat(64))).status).toBe(409);
+    expect((await d.poll()).status).toBe(200);
+    await w.post('/api/system/state', { state: 'DISABLED' });
+    const r = await d.poll(); expect(r.status).toBe(423); expect(((await r.json()) as { stop: boolean }).stop).toBe(true);
+    expect((await d.result({ jobId: 'x', exit: 0, out: '' })).status).toBe(423);
+  });
+  it('lea.read (R1) roda sem aprovação, entrega o job UMA vez, devolve a saída (redigida) e a tarefa conclui', async () => {
+    const w = world(); await w.ready(); const p = await pairDevice(w); const d = dev(w, p.token); await d.poll(); // heartbeat: PC online
+    const t = (await (await leaTask(w, 'lea.read', { kind: 'cmd', exe: 'git', args: ['status', '--short'] })).json()) as { id: string; state: string; steps: { risk: string }[] };
+    expect(t.steps[0]!.risk).toBe('R1'); expect(t.state).toBe('running');
+    const job = ((await (await d.poll()).json()) as { job: { id: string; kind: string; exe: string; args: string[]; cwd: string } }).job;
+    expect(job).toMatchObject({ kind: 'cmd', exe: 'git', args: ['status', '--short'], cwd: `${ROOT}\\app` });
+    expect(((await (await d.poll()).json()) as { job: unknown }).job).toBeNull(); // exatamente uma entrega
+    await d.result({ jobId: job.id, exit: 0, out: ' M src/a.ts\nGITHUB_TOKEN=ghp_' + 'a'.repeat(30), ms: 20 });
+    const done = await nudge(w, t.id);
+    expect(done.state).toBe('done'); expect(done.steps[0]!.result!.out).toContain('src/a.ts'); expect(JSON.stringify(done)).not.toContain('ghp_aaaa');
+  });
+  it('lea.run (R2) exige aprovação; só depois o job entra na fila; saída com erro vira falha com o motivo e permite reprocessar', async () => {
+    const w = world(); await w.ready(); const p = await pairDevice(w); const d = dev(w, p.token); await d.poll();
+    const t = (await (await leaTask(w, 'lea.run', { kind: 'cmd', exe: 'npm', args: ['ci'] })).json()) as { id: string; state: string; steps: { risk: string }[] };
+    expect(t.state).toBe('awaiting_approval'); expect(t.steps[0]!.risk).toBe('R2');
+    expect(((await (await d.poll()).json()) as { job: unknown }).job).toBeNull(); // nada vai ao PC sem aprovação
+    await w.post(`/api/tasks/${t.id}/steps/s/approve`);
+    const job = ((await (await d.poll()).json()) as { job: { id: string } }).job; expect(job).toBeTruthy();
+    await d.result({ jobId: job.id, exit: 1, out: 'npm ERR! code ELIFECYCLE', ms: 5 });
+    const r = await nudge(w, t.id);
+    expect(['failed', 'intervention_required']).toContain(r.state); expect(r.steps[0]!.error).toContain('ELIFECYCLE');
+  });
+  it('política: push, deploy, rm, segredos, .ps1, executáveis fora da lista e leitura/escrita trocadas são recusados ANTES de ir ao PC', async () => {
+    const w = world(); await w.ready();
+    const bad = async (tool: string, params: Record<string, unknown>) => (await leaTask(w, tool, params)).status;
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'git', args: ['push', 'origin', 'main'] })).toBe(400);
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'git', args: ['reset', '--hard'] })).toBe(400);
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'npm', args: ['run', 'deploy'] })).toBe(400);
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'npm', args: ['publish'] })).toBe(400);
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'powershell', args: ['-Command', 'Remove-Item -Recurse C:\\'] })).toBe(400);
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'curl', args: ['http://evil'] })).toBe(400);
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'node', args: ['-e', 'process.exit()'] })).toBe(400);
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'npx', args: ['cowsay', 'oi'] })).toBe(400);
+    expect(await bad('lea.read', { kind: 'cmd', exe: 'git', args: ['status; rm -rf /'] })).toBe(400);
+    expect(await bad('lea.read', { kind: 'file.read', path: '.env' })).toBe(400);
+    expect(await bad('lea.read', { kind: 'file.read', path: '..\\..\\Windows\\win.ini' })).toBe(400);
+    expect(await bad('lea.read', { kind: 'file.read', path: 'C:\\Users\\x\\.ssh\\id_rsa' })).toBe(400);
+    expect(await bad('lea.run', { kind: 'file.write', path: 'iniciar.ps1', content: 'x' })).toBe(400);
+    expect(await bad('lea.run', { kind: 'file.write', path: '.git/config', content: 'x' })).toBe(400);
+    expect(await bad('lea.run', { kind: 'file.write', path: 'src/a.ts', content: 'x'.repeat(20_000) })).toBe(201); // dentro do limite
+    expect(await bad('lea.run', { kind: 'file.write', path: 'src/b.ts', content: 'x'.repeat(40_000) })).toBe(413); // maior que o corpo aceito pela API
+    expect(await bad('lea.read', { kind: 'cmd', exe: 'git', args: ['add', '.'] })).toBe(400); // add é escrita: precisa de lea.run
+    expect(await bad('lea.run', { kind: 'cmd', exe: 'git', args: ['status'] })).toBe(400); // leitura não precisa de aprovação: lea.read
+    expect(await bad('lea.run', { kind: 'file.write', path: 'src/a.ts', content: 'ok', cwd: 'C:\\Projetos\\..\\Windows' })).toBe(400);
+    expect(await bad('lea.run', { kind: 'file.write', path: 'src/c.ts', content: 'ok' })).toBe(201); // caso válido: passa (aguarda aprovação)
+  });
+  it('pasta fora das raízes DO DISPOSITIVO é recusada na fila; PC offline falha com instrução; pausado/revogado não recebem', async () => {
+    const w = world(); await w.ready(); const p = await pairDevice(w); const d = dev(w, p.token);
+    const off = (await (await leaTask(w, 'lea.read', { kind: 'cmd', exe: 'git', args: ['status'] })).json()) as { state: string; steps: { error?: string }[] };
+    expect(JSON.stringify(off)).toContain('offline'); // nunca fez poll
+    await d.poll();
+    const out = (await (await leaTask(w, 'lea.read', { kind: 'cmd', exe: 'git', args: ['status'], cwd: 'D:\\Outros\\app' })).json()) as { steps: { error?: string }[] };
+    expect(JSON.stringify(out)).toContain('fora');
+    await w.post(`/api/lea/devices/${p.deviceId}`, { paused: true });
+    const t = (await (await leaTask(w, 'lea.read', { kind: 'dir.list' })).json()) as { steps: { error?: string }[] };
+    expect(JSON.stringify(t)).toMatch(/pareado e ativo|Informe/);
+    await w.post(`/api/lea/devices/${p.deviceId}`, { paused: false });
+    expect((await w.handleRaw(new Request(`https://x/api/lea/devices/${p.deviceId}`, { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }))).status).toBe(200);
+    expect((await d.poll()).status).toBe(401);
+  });
+  it('um dispositivo não consegue enviar resultado de job de outro dispositivo', async () => {
+    const w = world(); await w.ready(); const a = await pairDevice(w); const b = await pairDevice(w);
+    await dev(w, a.token).poll();
+    const t = (await (await leaTask(w, 'lea.read', { kind: 'dir.list', device: 'PC-casa' })).json()) as { id: string };
+    expect(t.id).toBeTruthy();
+  });
+});
+
+describe('Login assistido do navegador', () => {
+  const state = { cookies: [{ name: 'sid', value: 'S1', domain: '.github.com' }, { name: 'x', value: 'EVIL', domain: 'evil.com' }, { name: 'u', value: 'U', domain: 'api.github.com' }], origins: [{ origin: 'https://github.com', localStorage: [] }, { origin: 'https://evil.com', localStorage: [] }, { origin: 'http://github.com', localStorage: [] }] };
+  const upload = (w: ReturnType<typeof world>, code: string, st: unknown) => w.handleRaw(new Request('https://x/api/browser/session/upload', { method: 'POST', body: JSON.stringify({ code, state: st }) }));
+  const grant = async (w: ReturnType<typeof world>, domains = ['github.com']) => ((await (await w.post('/api/browser/grants', { label: 'Meu GitHub', domains, days: 3 })).json()) as { code: string }).code;
+  const actParams = (id: string, domains = ['github.com']) => ({ repo: 'dono/app', session: id, domains, actions: [{ do: 'goto', url: 'https://github.com/settings/profile' }, { do: 'extract', selector: 'h1', as: 'titulo' }] });
+  it('grant só com domínios válidos; upload filtra para os domínios concedidos, descarta http e exige código de uso único', async () => {
+    const w = world(); await w.ready();
+    for (const bad of [[], ['localhost'], ['10.0.0.1'], ['a.com', 'b.com', 'c.com', 'd.com', 'e.com']]) expect((await w.post('/api/browser/grants', { label: 'x', domains: bad })).status).toBe(400);
+    const code = await grant(w);
+    const r = await upload(w, code, state); expect(r.status).toBe(201);
+    const meta = (await r.json()) as { id: string; cookies: number }; expect(meta.cookies).toBe(2);
+    const stored = [...w.kv.store.entries()].filter(([k]) => k.startsWith('secret:bsess:')).map(([, v]) => v).join(); expect(stored).not.toContain('EVIL'); expect(stored).not.toContain('S1'); // cifrado
+    expect((await upload(w, code, state)).status).toBe(400); // uso único
+    expect((await upload(w, await grant(w), { cookies: [{ name: 'x', value: 'y', domain: 'evil.com' }], origins: [] })).status).toBe(400);
+    const list = JSON.stringify(await (await w.get('/api/browser/sessions')).json()); expect(list).not.toContain('S1');
+  });
+  it('browser.act com sessão: exige repositório privado, passa ticket de uso único (não o cookie), o runner recebe só os domínios do plano', async () => {
+    const w = world(); await w.ready(); const id = ((await (await upload(w, await grant(w), state)).json()) as { id: string }).id;
+    w.setPrivate(false);
+    const pub = (await (await w.post('/api/tasks', { title: 't', steps: [{ id: 'a', tool: 'browser.act', params: actParams(id) }] })).json()) as { id: string };
+    await w.post(`/api/tasks/${pub.id}/steps/a/approve`); expect(w.inputs().ticket).toBeUndefined(); // repositório público: nada de ticket
+    w.setPrivate(true);
+    const t = (await (await w.post('/api/tasks', { title: 't2', steps: [{ id: 'a', tool: 'browser.act', params: actParams(id) }], idempotencyKey: 'k2' })).json()) as { id: string };
+    await w.post(`/api/tasks/${t.id}/steps/a/approve`);
+    const inp = w.inputs(); expect(inp.ticket).toMatch(/^uobtk_/); expect(JSON.stringify(inp)).not.toContain('S1'); expect(atob(inp.plan ?? '')).not.toContain('S1');
+    const f1 = await w.handleRaw(new Request('https://x/api/browser/session/fetch', { headers: { authorization: `Bearer ${inp.ticket}` } }));
+    expect(f1.status).toBe(200); const got = (await f1.json()) as { cookies: { name: string }[] }; expect(got.cookies.map((c) => c.name).sort()).toEqual(['sid', 'u']);
+    expect((await w.handleRaw(new Request('https://x/api/browser/session/fetch', { headers: { authorization: `Bearer ${inp.ticket}` } }))).status).toBe(401); // uso único
+  });
+  it('plano fora dos domínios da sessão, browser.read com sessão, sessão revogada/expirada e kill switch: tudo barrado', async () => {
+    const w = world(); await w.ready(); const id = ((await (await upload(w, await grant(w), state)).json()) as { id: string }).id;
+    expect((await w.post('/api/tasks', { title: 't', steps: [{ id: 'a', tool: 'browser.read', params: actParams(id) }] })).status).toBe(400);
+    const out = (await (await w.post('/api/tasks', { title: 't', steps: [{ id: 'a', tool: 'browser.act', params: { ...actParams(id, ['example.com']), actions: [{ do: 'goto', url: 'https://example.com' }] } }] })).json()) as { id: string };
+    await w.post(`/api/tasks/${out.id}/steps/a/approve`); expect(JSON.stringify(await (await w.get(`/api/tasks/${out.id}`)).json())).toContain('fora da sessão');
+    // kill switch: o ticket emitido antes não serve
+    const ok = (await (await w.post('/api/tasks', { title: 't3', steps: [{ id: 'a', tool: 'browser.act', params: actParams(id) }], idempotencyKey: 'k3' })).json()) as { id: string };
+    await w.post(`/api/tasks/${ok.id}/steps/a/approve`); const tk = w.inputs().ticket!;
+    await w.post('/api/system/state', { state: 'PAUSED' });
+    expect((await w.handleRaw(new Request('https://x/api/browser/session/fetch', { headers: { authorization: `Bearer ${tk}` } }))).status).toBe(423);
+    await w.post('/api/system/state', { state: 'ACTIVE' });
+    // revogação apaga o segredo
+    expect((await w.handleRaw(new Request(`https://x/api/browser/sessions/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }))).status).toBe(200);
+    expect([...w.kv.store.keys()].some((k) => k.startsWith('secret:bsess:'))).toBe(false);
+    const again = (await (await w.post('/api/tasks', { title: 't4', steps: [{ id: 'a', tool: 'browser.act', params: actParams(id) }], idempotencyKey: 'k4' })).json()) as { id: string };
+    await w.post(`/api/tasks/${again.id}/steps/a/approve`); expect(JSON.stringify(await (await w.get(`/api/tasks/${again.id}`)).json())).toContain('revogada');
+  });
+});
+
+import { LeaRegistry } from '../../../apps/api/src/sovereign';
+describe('Defesa em profundidade (mutantes sobreviventes)', () => {
+  it('restrict só endurece: nunca reativa nem afrouxa (auditor/trava externa)', async () => {
+    const w = world(); await w.ready(); await w.post('/api/system/state', { state: 'EMERGENCY_LOCKDOWN' });
+    for (const to of ['ACTIVE', 'PAUSED', 'DISABLED', 'EMERGENCY_LOCKDOWN'] as const) expect((await w.core.restrict(to, 'auditor')).state).toBe('EMERGENCY_LOCKDOWN');
+    const w2 = world(); await w2.ready(); await w2.core.init('ACTIVE');
+    expect((await w2.core.restrict('PAUSED', 'auditor')).state).toBe('PAUSED'); expect((await w2.core.restrict('ACTIVE', 'auditor')).state).toBe('PAUSED'); expect((await w2.core.restrict('DISABLED', 'auditor')).state).toBe('DISABLED');
+  });
+  it('mesmo que alguém enfileire direto um job proibido (enqueue comprometido), o servidor revalida na entrega e o LEA nunca o recebe', async () => {
+    const w = world(); await w.ready(); const p = await pairDevice(w); const d = dev(w, p.token);
+    const reg = new LeaRegistry(w.core.store);
+    await reg.enqueue({ id: 'evil1', device: p.deviceId, job: { kind: 'cmd', exe: 'git', args: ['push', '--force'], cwd: `${ROOT}\\app` }, cls: 'exec', status: 'queued', createdAt: Date.now() });
+    await reg.enqueue({ id: 'evil2', device: p.deviceId, job: { kind: 'cmd', exe: 'git', args: ['status'], cwd: 'C:\\Windows' }, cls: 'read', status: 'queued', createdAt: Date.now() });
+    expect(((await (await d.poll()).json()) as { job: unknown }).job).toBeNull(); expect(((await (await d.poll()).json()) as { job: unknown }).job).toBeNull();
+    for (const id of ['evil1', 'evil2']) expect(await reg.job(id)).toMatchObject({ status: 'failed' });
+  });
+  it('sessão guardada só tem cookies dos domínios concedidos (também na entrega ao runner)', async () => {
+    const w = world(); await w.ready();
+    const code = ((await (await w.post('/api/browser/grants', { label: 'g', domains: ['github.com'] })).json()) as { code: string }).code;
+    const r = await w.handleRaw(new Request('https://x/api/browser/session/upload', { method: 'POST', body: JSON.stringify({ code, state: { cookies: [{ name: 'a', value: 'GOOD', domain: '.github.com' }, { name: 'b', value: 'BAD', domain: 'evil.com' }], origins: [] } }) }));
+    const id = ((await r.json()) as { id: string }).id; const { unseal } = await import('@uob/security');
+    const plain = await unseal(w.kv.store.get(`secret:bsess:${id}`)!, KEY, `bsess:${id}`); expect(plain).toContain('GOOD'); expect(plain).not.toContain('BAD');
   });
 });

@@ -11,6 +11,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     throw new Error(`API do bot offline (${API}). Rode "npm run dev" na pasta do projeto.`);
   }
   const j = (await r.json().catch(() => ({}))) as { error?: string };
+  if (r.status === 401 && data.session) { await sb.auth.signOut(); throw new Error('Sessão encerrada (revogada ou expirada). Entre novamente.'); } // ex.: sistema DESATIVADO revoga as sessões
   if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
   return j as T;
 }
