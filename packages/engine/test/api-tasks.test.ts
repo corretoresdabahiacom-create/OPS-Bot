@@ -844,3 +844,22 @@ describe('IA em cadeia (Claude → reservas)', () => {
     expect(JSON.stringify(await (await w.get('/api/connections')).json())).not.toContain(GEM);
   });
 });
+
+import { assess, hardenOnly } from '../../../apps/api/src/watchdog';
+describe('Vigia (watchdog)', () => {
+  const now = 1_000_000_000;
+  const fails = (n: number, age = 60_000) => Array.from({ length: n }, () => ({ state: 'failed', updatedAt: now - age }));
+  it('sem anomalia: ACTIVE', () => expect(assess({ now, constitutionOk: true, tasks: fails(4) }).target).toBe('ACTIVE'));
+  it('5 falhas recentes: PAUSED; 15: DISABLED', () => {
+    expect(assess({ now, constitutionOk: true, tasks: fails(5) }).target).toBe('PAUSED');
+    expect(assess({ now, constitutionOk: true, tasks: fails(15) }).target).toBe('DISABLED');
+  });
+  it('falhas antigas (>15 min) são ignoradas', () => expect(assess({ now, constitutionOk: true, tasks: fails(20, 16 * 60_000) }).target).toBe('ACTIVE'));
+  it('Constituição adulterada: EMERGENCY_LOCKDOWN', () => expect(assess({ now, constitutionOk: false, tasks: [] }).target).toBe('EMERGENCY_LOCKDOWN'));
+  it('só endurece, nunca reativa', () => {
+    expect(hardenOnly('ACTIVE', 'PAUSED')).toBe('PAUSED');
+    expect(hardenOnly('DISABLED', 'PAUSED')).toBeNull();
+    expect(hardenOnly('PAUSED', 'PAUSED')).toBeNull();
+    expect(hardenOnly('EMERGENCY_LOCKDOWN', 'ACTIVE')).toBeNull();
+  });
+});

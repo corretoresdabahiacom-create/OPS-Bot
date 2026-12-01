@@ -3,6 +3,7 @@ import { DEFAULT_LLM, evaluate, hmacHex, redact, safeEqual, seal, sha256, transi
 import { LEA_POLICY_JSON, LEA_POLICY_SHA, LEA_SCRIPT, LEA_SCRIPT_SHA } from './lea-files';
 import { rootOk, validateLeaJob, type LeaJob } from '@uob/security';
 import { KvStore, PgStore, SEVERITY, SovereignCore, SovereignDO, type PgCall, dispatch, type LeaDeviceRec, type LeaJobRec, type SovOp, type SovRecord } from './sovereign';
+import { FAIL_DISABLE, FAIL_PAUSE, WINDOW_MS, assess, hardenOnly } from './watchdog';
 export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
@@ -746,6 +747,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fe
       if (meta) await env.VAULT.put(`config:bsess:${bs[1]}`, JSON.stringify({ ...meta, status: 'revoked' }));
       await env.VAULT.delete(`secret:bsess:${bs[1]}`); await aud('browser.session.revoke', bs[1]!); return json({ ok: true });
     }
+    if (pathname === '/api/watchdog' && m === 'GET') { await requireOwner(req, env, fetcher); return json({ last: await getConfig(env, 'watchdog', null), rules: { falhasPausa: FAIL_PAUSE, falhasDesativa: FAIL_DISABLE, janelaMin: WINDOW_MS / 60000 } }); }
     if (pathname === '/api/llm/status' && m === 'GET') { // quem está conectado, ordem da cadeia e quem respondeu por último (nenhuma chave sai daqui)
       const llm = await getLlm(env); const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');
       return json({ chain: llm.chain, writeProviders: llm.writeProviders, models: { ...DEFAULT_MODELS, anthropic: llm.model, ...llm.models },
@@ -837,11 +839,20 @@ async function auditorEndpoint(req: Request, env: Env, pathname: string): Promis
   const rec = (await sovCall(env, { op: 'restrict', to: 'EMERGENCY_LOCKDOWN', actor: 'auditor', extra: { reason: String(b.reason ?? 'sem motivo').slice(0, 300) } })) as SovRecord;
   return sign(JSON.stringify({ state: rec.state, version: rec.version }));
 }
+/** Vigia: roda no cron; só endurece o estado e registra o motivo (1 escrita de KV apenas quando age). */
+async function watch(env: Env, tasks: { state: string; updatedAt: number }[]): Promise<void> {
+  try {
+    const verdict = assess({ now: Date.now(), constitutionOk: (await sha256(CONSTITUTION_TEXT)) === (env.CONSTITUTION_HASH || CONSTITUTION_SHA).toLowerCase(), tasks });
+    const to = hardenOnly(await getState(env), verdict.target); if (!to) return;
+    await sovCall(env, { op: 'restrict', to, actor: 'watchdog', extra: { reason: verdict.reasons.join('; ').slice(0, 300) } });
+    await env.VAULT.put('config:watchdog', JSON.stringify({ at: Date.now(), to, reasons: verdict.reasons }));
+  } catch { /* o vigia nunca derruba o cron */ }
+}
 export async function resume(env0: Env, fetcher: typeof fetch = fetch): Promise<number> {
   const env: Env = { ...env0, VAULT: trackedKV(env0.VAULT) }; fetchers.set(env, fetcher);
   if (new Date().getUTCMinutes() < 5) await reindex(env).catch(() => undefined); // 1×/hora: reconcilia os índices
-  let n = 0;
-  for (const t of await listTasks(env)) if (t.state === 'running') { await runTask(env, fetcher, t, null); n++; }
+  let n = 0; const all = await listTasks(env); await watch(env, all);
+  for (const t of all) if (t.state === 'running') { await runTask(env, fetcher, t, null); n++; }
   return n;
 }
 export default {

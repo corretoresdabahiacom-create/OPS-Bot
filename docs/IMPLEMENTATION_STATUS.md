@@ -98,3 +98,7 @@ Ordem definida pelo dono em 2026-12-01:
 - `llm.writeProviders`: provedores fora da lista só podem propor passos de leitura/análise; toda escrita continua exigindo aprovação do dono.
 - `GET /api/llm/status` (cadeia, conexão, pausas, último provedor). UI: Configurações → "IA em cadeia".
 - Pendentes: 14.2 watchdog, 14.3 aprovação pelo celular, 14.4 criação automática de projeto Supabase.
+
+## Fase 14 — Item 2 implementado: vigia (watchdog)
+- Cron (*/5) avalia sinais sem custo extra de KV: hash da Constituição e falhas de tarefas em 15 min (≥5 ⇒ PAUSED, ≥15 ⇒ DISABLED, Constituição divergente ⇒ EMERGENCY_LOCKDOWN).
+- Só endurece (`restrict`, ator `watchdog`, auditado); nunca reativa — reativar é exclusivo do dono. Grava `config:watchdog` apenas quando age. `GET /api/watchdog` (dono).
