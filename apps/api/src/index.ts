@@ -9,7 +9,7 @@ export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { AGENTS, agentFor, approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, type Ports } from './tools';
-import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
+import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, asText, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, POLLINATIONS_RE, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifyPollinations, verifySegmind, type MediaProvider } from '@uob/connectors';
 
 export interface KV {
@@ -410,7 +410,7 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
   let errs: string[] = []; let used_: { provider: LlmProvider; attempts: string[] } = { provider: 'anthropic', attempts: [] };
   for (let attempt = 0; attempt < 2; attempt++) { // 1 reparo automático se o plano não passar na validação tipada
     const usage = { inTok: 0, outTok: 0 };
-    const { text, provider, attempts } = await askChain(env, fetcher, llm, sys, msgs, usage); used_ = { provider, attempts };
+    const { text: rawText, provider, attempts } = await askChain(env, fetcher, llm, sys, msgs, usage); used_ = { provider, attempts }; const text = asText(rawText);
     await bump(env, dayKey, { calls: 1, ...usage }); await bump(env, monKey, { calls: 1, ...usage });
     try { out = extractJson(text) as typeof out; } catch (e) { errs = [(e as Error).message]; out = { reply: text.slice(0, 600), plan: null }; }
     if (!out.plan) { errs = []; break; }

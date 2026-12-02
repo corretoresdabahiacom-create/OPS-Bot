@@ -3,6 +3,7 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-02
+- Corrige "text.slice is not a function" no chat: respostas de IA em objeto ou lista (Workers AI/Mistral) são normalizadas para texto.
 - `wrangler.toml`: KV `VAULT` fixado no namespace `uob-vault`.
 
 ## 2026-12-01

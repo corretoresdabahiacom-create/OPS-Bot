@@ -32,8 +32,17 @@ export async function askClaude(key: string, system: string, messages: ChatMsg[]
   return (j.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
 }
 
+/** Alguns provedores devolvem o conteúdo já interpretado (objeto) ou em partes (lista): normaliza para texto. */
+export function asText(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v == null) return '';
+  if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? x : asText((x as { text?: unknown })?.text ?? ''))).join('');
+  try { return JSON.stringify(v); } catch { return ''; }
+}
+
 /** Extrai o primeiro objeto JSON da resposta (tolera cercas de código e texto ao redor). */
-export function extractJson(text: string): unknown {
+export function extractJson(input: unknown): unknown {
+  const text = asText(input);
   const a = text.indexOf('{'), b = text.lastIndexOf('}');
   if (a < 0 || b <= a) throw new Error('A resposta do modelo não veio em JSON.');
   return JSON.parse(text.slice(a, b + 1));
@@ -80,8 +89,8 @@ export async function askOpenAICompat(p: CompatProvider, key: string, model: str
   try { r = await f(`${OPENAI_BASE[p]}/chat/completions`, { method: 'POST', headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), 'content-type': 'application/json' }, body: JSON.stringify({ model, max_tokens: Math.min(maxTokens, 4000), messages: [{ role: 'system', content: system }, ...messages] }), signal: AbortSignal.timeout(45_000) }); }
   catch { throw new LlmError('network', `${p}: sem resposta`); }
   if (!r.ok) { const raw = await r.text().catch(() => ''); let why = ''; try { const j = JSON.parse(raw) as { error?: { message?: string } | string }; why = typeof j.error === 'string' ? j.error : j.error?.message ?? ''; } catch { /* sem JSON */ } throw new LlmError(kindOf(r.status, why), `${p} respondeu ${r.status}${why ? `: ${redact(why).slice(0, 160)}` : ''}`); }
-  const j = (await r.json().catch(() => ({}))) as { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-  const text = j.choices?.[0]?.message?.content ?? ''; if (!text) throw new LlmError('other', `${p}: resposta vazia`);
+  const j = (await r.json().catch(() => ({}))) as { choices?: { message?: { content?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+  const text = asText(j.choices?.[0]?.message?.content); if (!text) throw new LlmError('other', `${p}: resposta vazia`);
   if (usage) { usage.inTok += j.usage?.prompt_tokens ?? 0; usage.outTok += j.usage?.completion_tokens ?? 0; }
   return text;
 }
@@ -89,10 +98,10 @@ export async function askOpenAICompat(p: CompatProvider, key: string, model: str
 /** Cloudflare Workers AI pelo binding `AI` do próprio Worker (sem chave; cota gratuita diária da conta). */
 export interface AiBinding { run(model: string, input: Record<string, unknown>): Promise<unknown> }
 export async function askWorkersAi(ai: AiBinding, model: string, system: string, messages: ChatMsg[], maxTokens = 1500, usage?: { inTok: number; outTok: number }): Promise<string> {
-  let out: { response?: string; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+  let out: { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
   try { out = (await ai.run(model, { messages: [{ role: 'system', content: system }, ...messages], max_tokens: Math.min(maxTokens, 2000) })) as typeof out; }
   catch (e) { const m = String((e as Error)?.message ?? e); throw new LlmError(/neurons|quota|limit|capacity|429/i.test(m) ? 'no_credit' : 'server', `workers-ai: ${redact(m).slice(0, 160)}`); }
   if (!out?.response) throw new LlmError('other', 'workers-ai: resposta vazia');
   if (usage) { usage.inTok += out.usage?.prompt_tokens ?? 0; usage.outTok += out.usage?.completion_tokens ?? 0; }
-  return out.response;
+  return asText(out.response);
 }
