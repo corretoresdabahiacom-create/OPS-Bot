@@ -123,7 +123,7 @@ export function Tasks() {
       </div>
       {err && <div role="alert" className="font-mono text-xs text-red-400">{err}</div>}
       {!tasks && !err && <div aria-busy="true" className="font-mono text-xs text-slate-400 animate-pulse">Carregando…</div>}
-      {shown && !shown.length && <div className="font-mono text-xs text-slate-400">Nada aqui. Peça algo no Chat.</div>}
+      {shown && !shown.length && <div className="font-mono text-xs text-slate-400">Nada aqui. Peça algo no chat de um app (Meus Apps).</div>}
       {shown?.map((t) => <TaskCard key={t.id + t.state + t.steps.map((s) => s.status).join()} initial={t} onChange={load} />)}
     </div>
   );

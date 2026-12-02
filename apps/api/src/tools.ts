@@ -1,7 +1,7 @@
 import { BROWSER_SOURCE, RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
 import { APP_STATUS, type AppRecord, type AppStatus } from '@uob/contracts';
-import { redact, validateLeaJob, type LeaJob } from '@uob/security';
+import { redact, rootOk, validateLeaJob, type LeaJob } from '@uob/security';
 import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, putGithubSecret, workersUrl } from '@uob/connectors';
 
 /** Portas para credenciais: o motor nunca vê tokens; cada ferramenta pede só o que precisa, decifrado em memória. */
@@ -27,16 +27,19 @@ export function cleanApp(p: Record<string, unknown>): { rec?: AppInput; error?: 
   const str = (k: string, max: number) => { const v = p[k]; return v === undefined || v === null || v === '' ? undefined : String(v).trim().slice(0, max); };
   const name = str('name', 60); if (!name || !/^[\w .-]{2,60}$/.test(name)) return { error: 'name inválido (2 a 60 caracteres: letras, números, espaço, ponto, hífen)' };
   const repo = str('repo', 120); if (repo && !REPO.test(repo)) return { error: 'repo inválido (dono/nome)' };
+  const gh = str('githubAccount', 39); if (gh && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(gh)) return { error: 'githubAccount inválido (só o nome de usuário do GitHub)' };
+  if (gh && repo && repo.split('/')[0]!.toLowerCase() !== gh.toLowerCase()) return { error: 'o repositório precisa ser da conta GitHub informada' };
+  const folder = str('localFolder', 200)?.replace(/[\\/]+$/, ''); if (folder && !rootOk(folder)) return { error: 'localFolder inválido: use o caminho completo de uma pasta de projeto (ex.: C:\\Projetos\\app); unidade inteira e pastas do sistema são recusadas' };
   const ref = str('supabaseRef', 40); if (ref && !REF.test(ref)) return { error: 'supabaseRef inválido' };
   const acc = str('supabaseAccount', 80); if (acc && !/^[\w .@+-]{2,80}$/.test(acc)) return { error: 'supabaseAccount inválido (só o rótulo ou e-mail da conta)' };
   const url = str('siteUrl', 200); if (url && !/^https:\/\/[\w.-]+(\/[\w./?=&%#-]*)?$/.test(url)) return { error: 'siteUrl inválido (https)' };
   const status = (str('status', 20) ?? 'planejado') as AppStatus; if (!APP_STATUS.includes(status)) return { error: `status inválido (${APP_STATUS.join(', ')})` };
   const notes = str('notes', 200);
-  for (const [k, v] of Object.entries({ name, repo, acc, url, notes })) if (v && redact(v) !== v) return { error: `${k} parece conter segredo; o registro só guarda dados públicos` };
+  for (const [k, v] of Object.entries({ name, repo, acc, url, notes, folder })) if (v && redact(v) !== v) return { error: `${k} parece conter segredo; o registro só guarda dados públicos` };
   if (notes && /(senha|password|passwd|secret|token|api[_ -]?key|chave)\s*[:=]/i.test(notes)) return { error: 'notes não pode conter senhas ou chaves' };
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
   if (!id) return { error: 'name inválido' };
-  return { rec: { id, name, ...(repo && { repo }), ...(acc && { supabaseAccount: acc }), ...(ref && { supabaseRef: ref }), ...(url && { siteUrl: url }), status, ...(notes && { notes }) } };
+  return { rec: { id, name, ...(repo && { repo }), ...(gh && { githubAccount: gh }), ...(folder && { localFolder: folder }), ...(acc && { supabaseAccount: acc }), ...(ref && { supabaseRef: ref }), ...(url && { siteUrl: url }), status, ...(notes && { notes }) } };
 }
 const REPO = /^[\w.-]+\/[\w.-]+$/, BRANCH = /^[\w][\w./-]{0,100}$/, REF = /^[a-z0-9]{20}$/;
 const badRepo = (p: Record<string, unknown>) => (REPO.test(String(p.repo ?? '')) && !String(p.repo).split('/').some((x) => x === '.' || x === '..') ? null : 'repo inválido (dono/nome)');
@@ -382,7 +385,7 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
 
 
     /* ── Registro de apps: só dados públicos (nunca senhas ou chaves) ── */
-    T({ id: 'app.registry.upsert', label: 'Registrar/atualizar o app no Registro de Apps (só dados públicos)', kind: 'file.write', provider: 'system', environment: 'development', params: 'name (nome do app), repo? (dono/nome), supabaseAccount? (rótulo da conta, nunca senha), supabaseRef?, siteUrl? (https), status? (planejado|em_construcao|no_ar|com_problema|arquivado), notes? (sem segredos)',
+    T({ id: 'app.registry.upsert', label: 'Registrar/atualizar o app no Registro de Apps (só dados públicos)', kind: 'file.write', provider: 'system', environment: 'development', params: 'name (nome do app), repo? (dono/nome), githubAccount? (usuário do GitHub), localFolder? (pasta do projeto no PC), supabaseAccount? (rótulo da conta, nunca senha), supabaseRef?, siteUrl? (https), status? (planejado|em_construcao|no_ar|com_problema|arquivado), notes? (sem segredos)',
       validate: (p) => cleanApp(p).error ?? null,
       resource: (p) => `app ${p.name}`,
       run: async (p) => { const c = cleanApp(p); if (!c.rec) throw new Error(c.error); const r = await ports.apps.upsert(c.rec); return { id: r.id, name: r.name, status: r.status }; },

@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import Wizard from './Wizard';
-import { Chat, Tasks } from './Chat';
+import { Tasks } from './Chat';
 import SupabaseAccounts from './SupabaseAccounts';
 import { Apps } from './Apps';
 import { Approvals, Card, Dashboard, Settings, Sovereign, STATE_COLOR, useOverview } from './Admin';
@@ -14,11 +13,11 @@ const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
   ['6', 'Execution Engine', 'partial'], ['7', 'Runners isolados (LEA: pendente)', 'partial'], ['8', 'Orquestrador (chat)', 'partial'],
   ['9', 'Navegador autônomo', 'partial'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
 ];
-type Tab = 'dash' | 'apps' | 'chat' | 'tasks' | 'approvals' | 'wizard' | 'supabase' | 'lea' | 'audit' | 'sovereign' | 'settings';
-const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['apps', 'Meus Apps', '▦'], ['chat', 'Chat', '❯'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['wizard', 'Conexões', '✦'], ['supabase', 'Contas Supabase', '⬡'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
+type Tab = 'dash' | 'apps' | 'tasks' | 'approvals' | 'supabase' | 'lea' | 'audit' | 'sovereign' | 'settings';
+const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['supabase', 'Contas Supabase', '⬡'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
 
 export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => void }) {
-  const [tab, setTab] = useState<Tab>('dash');
+  const [tab, setTab] = useState<Tab>('apps');
   const { d } = useOverview(45000);
   const state = d?.state ?? 'ACTIVE';
   const waiting = d?.approvals.length ?? 0;
@@ -43,13 +42,11 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
           <button onClick={onSignOut} className="shrink-0 px-3 py-2 rounded-lg font-mono text-xs text-slate-500 border border-white/10">Sair</button>
         </nav>
         {state !== 'ACTIVE' && <div role="alert" className="mb-5 rounded-xl border border-alert/50 bg-alert/10 p-3 font-mono text-xs text-alert">Sistema {state}: o bot não aceita tarefas nem usa credenciais. Reative em Controle Soberano.</div>}
-        <header className="mb-8"><div className="font-mono text-xs text-plasma tracking-widest">// {NAV.find((n) => n[0] === tab)![1].toUpperCase()}</div><h1 className="font-display text-3xl font-bold text-white mt-1">Central de Operações Autônomas</h1></header>
+        <header className="mb-6"><h1 className="font-mono text-xs text-plasma tracking-widest">// {NAV.find((n) => n[0] === tab)![1].toUpperCase()}</h1></header>
         {tab === 'dash' && <Dashboard phases={PHASES} />}
         {tab === 'apps' && <Apps />}
-        {tab === 'chat' && <Chat />}
         {tab === 'tasks' && <Tasks />}
         {tab === 'approvals' && <Approvals />}
-        {tab === 'wizard' && <Wizard />}
         {tab === 'supabase' && <SupabaseAccounts />}
         {tab === 'lea' && <Lea />}
         {tab === 'audit' && <Audit orgId={orgId} />}

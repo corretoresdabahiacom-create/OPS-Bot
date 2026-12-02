@@ -78,7 +78,7 @@ export function Dashboard({ phases }: { phases: [string, string, string][] }) {
         </Card>
       </div>
       <Card title="HISTÓRICO RECENTE">
-        <ul className="font-mono text-xs space-y-2">{d.recent.map((t) => <li key={t.id} className="flex flex-wrap justify-between gap-2"><span>{t.title} <span className="text-slate-500">· {t.origin ?? 'api'}</span></span><span className="text-slate-400">{t.state} · {new Date(t.at).toLocaleString('pt-BR')}</span></li>)}{!d.recent.length && <li className="text-slate-500">Nenhuma tarefa ainda. Peça algo no Chat.</li>}</ul>
+        <ul className="font-mono text-xs space-y-2">{d.recent.map((t) => <li key={t.id} className="flex flex-wrap justify-between gap-2"><span>{t.title} <span className="text-slate-500">· {t.origin ?? 'api'}</span></span><span className="text-slate-400">{t.state} · {new Date(t.at).toLocaleString('pt-BR')}</span></li>)}{!d.recent.length && <li className="text-slate-500">Nenhuma tarefa ainda. Peça algo no chat de um app (Meus Apps).</li>}</ul>
       </Card>
       <Card title="ROADMAP DE IMPLEMENTAÇÃO">
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-xs">{phases.map(([n, name, s]) => <div key={n} className="flex justify-between gap-2 border border-white/5 rounded-lg px-3 py-2"><span>{n} · {name}</span><span className={s === 'done' ? 'text-acid' : s === 'partial' ? 'text-warn' : 'text-slate-500'}>{s === 'done' ? 'ok' : s === 'partial' ? 'parcial' : '—'}</span></div>)}</div>

@@ -467,6 +467,25 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect(ok.task).not.toBeNull();
     expect(((await (await handle(new Request('https://x/api/apps/outro-app', { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }), w.env, w.f)).json()) as { ok: boolean }).ok).toBe(true);
   });
+  it('app: conta GitHub e pasta do PC são validadas e delimitam o chat (repo, conta e PowerShell)', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
+    for (const bad of [{ name: 'App', githubAccount: 'a b' }, { name: 'App', githubAccount: 'dono', repo: 'outro/x' }, { name: 'App', localFolder: 'C:\\' }, { name: 'App', localFolder: 'C:\\Windows' }, { name: 'App', localFolder: 'C:\\Projetos\\..\\x' }, { name: 'App', localFolder: 'relativo/pasta' }])
+      expect((await w.post('/api/apps', bad)).status).toBe(400);
+    expect((await w.post('/api/apps', { name: 'Loja', githubAccount: 'dono', repo: 'dono/loja', localFolder: 'C:\\Projetos\\loja\\', supabaseAccount: 'conta-a' })).status).toBe(201);
+    const row = ((await (await w.get('/api/apps')).json()) as { localFolder: string; githubAccount: string }[])[0]!; expect(row.localFolder).toBe('C:\\Projetos\\loja'); expect(row.githubAccount).toBe('dono');
+    w.llm.push(JSON.stringify({ reply: 'ok', plan: null })); await w.post('/api/chat', { message: 'oi', appId: 'loja' });
+    const sent = w.prompts[w.prompts.length - 1]!; expect(sent).toContain('C:\\\\Projetos\\\\loja'); expect(sent).toContain('conta github=dono');
+    // PowerShell fora da pasta do app é recusado; dentro dela segue
+    const lea = (cwd: string) => JSON.stringify({ reply: 'Vou olhar.', plan: { title: 'ler', steps: [{ id: 's1', tool: 'lea.read', params: { kind: 'dir.list', cwd } }] } });
+    w.llm.push(lea('C:\\Projetos\\outro'), lea('C:\\Projetos\\outro'));
+    const bad = (await (await w.post('/api/chat', { message: 'liste', appId: 'loja' })).json()) as { reply: string; task: unknown };
+    expect(bad.task).toBeNull(); expect(bad.reply).toContain('fora da pasta do app');
+    w.llm.push(lea('C:\\Projetos\\loja'));
+    expect(((await (await w.post('/api/chat', { message: 'liste', appId: 'loja' })).json()) as { task: unknown }).task).not.toBeNull();
+    // salvar pela planilha substitui (permite limpar um campo)
+    await w.post('/api/apps', { name: 'Loja', githubAccount: 'dono', repo: 'dono/loja' });
+    expect(((await (await w.get('/api/apps')).json()) as { localFolder?: string }[])[0]!.localFolder).toBeUndefined();
+  });
   it('projeto novo com banco termina registrando o app (referência {{s2.ref}} validada)', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     const REF = 'abcdefghij0123456789';
