@@ -129,7 +129,20 @@ const MIG_NAME = /^[\w-]{3,60}$/, SB_REF = /^[a-z0-9]{20}$/;
 /* ───────── Deploy de projeto gerado (site estático em Cloudflare Workers) ───────── */
 const WORKER_NAME = /^[a-z0-9][a-z0-9-]{1,40}$/;
 export const siteWorkerName = (repo: string) => repo.split('/')[1]!.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-export const SITE_WRANGLER = (name: string) => `name = "${name}"\ncompatibility_date = "2025-01-01"\n\n[assets]\ndirectory = "./public"\n`;
+export const SITE_WRANGLER = (name: string, vars: Record<string, string> = {}) => `name = "${name}"\ncompatibility_date = "2025-01-01"\n\n[assets]\ndirectory = "./public"\n${Object.keys(vars).length ? `\n[vars]\n${Object.entries(vars).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join('\n')}\n` : ''}`;
+/** Variáveis NÃO secretas do Worker (vão no wrangler.toml). Nomes em MAIÚSCULAS, valores curtos, nada que pareça segredo. */
+export function badVars(v: unknown): string | null {
+  if (v === undefined) return null;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return 'vars deve ser um objeto NOME: valor';
+  const e = Object.entries(v as Record<string, unknown>); if (e.length > 10) return 'no máximo 10 variáveis';
+  for (const [k, x] of e) {
+    if (!/^[A-Z][A-Z0-9_]{1,40}$/.test(k)) return `nome de variável inválido: ${k} (MAIÚSCULAS, números e _)`;
+    if (/(SECRET|PASSWORD|PASSWD|PRIVATE|TOKEN|API_?KEY|SERVICE_?ROLE)/.test(k)) return `${k}: segredos não vão em variáveis; use os secrets (cloudflare.worker.secrets.sync)`;
+    if (typeof x !== 'string' || x.length > 200 || /[\u0000-\u001f]/.test(x)) return `${k}: valor deve ser texto de até 200 caracteres`;
+    if (redact(x) !== x || /^[A-Za-z0-9_-]{40,}$/.test(x)) return `${k}: o valor parece um segredo`;
+  }
+  return null;
+}
 export const SITE_WORKFLOW = ['name: deploy', 'on:', '  push: { branches: [main] }', '  workflow_dispatch:', 'concurrency: { group: deploy, cancel-in-progress: false }', 'jobs:', '  deploy:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: npx --yes wrangler@4 deploy', '        env:', '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}', '          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
   '      - name: Segredos do Worker (Supabase)', '        continue-on-error: true', '        run: |', '          for n in SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY; do', '            v="${!n}"', '            if [ -n "$v" ]; then printf %s "$v" | npx --yes wrangler@4 secret put "$n"; fi', '          done',
   '        env:', '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}', '          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}', '          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}', '          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}', '          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}', ''].join('\n');
@@ -354,8 +367,8 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
       verify: async (p) => { const paths = await treePaths(String(p.repo), String(p.branch)); return Boolean(paths) && (p.files as { path: string }[]).every((f) => paths!.includes(f.path)); } }),
 
 
-    T({ id: 'project.deploy', label: 'Publicar site estático do projeto na Cloudflare (Workers)', kind: 'deploy', provider: 'cloudflare', environment: 'production', params: 'repo (dono/nome; arquivos do site em public/ com index.html), name? (nome do Worker; padrão = nome do repositório)', maxWaitMs: 12 * 60_000, timeoutMs: 40_000,
-      validate: (p) => first(badRepo(p), isSelf(p.repo, selfRepo) ? 'o deploy do próprio bot é feito pela pipeline dele' : null, WORKER_NAME.test(String(p.name ?? siteWorkerName(String(p.repo ?? '/x')))) ? null : 'name inválido (minúsculas, números e hífen)'),
+    T({ id: 'project.deploy', label: 'Publicar site estático do projeto na Cloudflare (Workers)', kind: 'deploy', provider: 'cloudflare', environment: 'production', params: 'repo (dono/nome; arquivos do site em public/ com index.html), name? (nome do Worker; padrão = nome do repositório), vars? (objeto de variáveis NÃO secretas do Worker, ex.: {"APP_NAME":"Loja"}; vão para o wrangler.toml)', maxWaitMs: 12 * 60_000, timeoutMs: 40_000,
+      validate: (p) => first(badRepo(p), badVars(p.vars), isSelf(p.repo, selfRepo) ? 'o deploy do próprio bot é feito pela pipeline dele' : null, WORKER_NAME.test(String(p.name ?? siteWorkerName(String(p.repo ?? '/x')))) ? null : 'name inválido (minúsculas, números e hífen)'),
       resource: (p) => `${p.repo} → Worker ${p.name ?? siteWorkerName(String(p.repo))}`,
       run: async (p) => {
         const repo = String(p.repo); const name = String(p.name ?? siteWorkerName(repo));
@@ -366,7 +379,7 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
         if (!(await fileText(repo, 'public/index.html', def))) throw new Error(`Não achei public/index.html na branch ${def}. Os arquivos do site precisam estar em public/ (grave-os antes, no branch ${def}).`);
         await putGithubSecret(ghTok, repo, 'CLOUDFLARE_API_TOKEN', cfTok, ports.fetcher);
         await putGithubSecret(ghTok, repo, 'CLOUDFLARE_ACCOUNT_ID', account, ports.fetcher);
-        for (const [path, content] of [['wrangler.toml', SITE_WRANGLER(name)], ['.github/workflows/deploy.yml', SITE_WORKFLOW]] as const) {
+        for (const [path, content] of [['wrangler.toml', SITE_WRANGLER(name, (p.vars ?? {}) as Record<string, string>)], ['.github/workflows/deploy.yml', SITE_WORKFLOW]] as const) {
           const cur = await fileText(repo, path, def); if (cur?.text === content) continue;
           await ok(await gh(`/repos/${repo}/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: `chore: ${path} (deploy do OPS Bot)`, content: b64(content), branch: def, ...(cur ? { sha: cur.sha } : {}) }) }), `gravar ${path} (o token do GitHub precisa da permissão "Workflows: Read and write")`);
         }
@@ -446,6 +459,25 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
         const r = await gh(`/repos/${p.repo}/actions/secrets`); if (!r.ok) return { state: 'absent' };
         const have = ((await r.json()) as { secrets: { name: string }[] }).secrets.map((x) => x.name);
         return ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'].every((n) => have.includes(n)) ? { state: 'done', result: { secrets: have.filter((n) => n.startsWith('SUPABASE_')), confirmed: true } } : { state: 'absent' };
+      },
+      verify: async (_p, r) => ((r as { secrets?: string[] }).secrets ?? []).includes('SUPABASE_URL') }),
+
+    /* ── Secrets de runtime do Worker, direto pela API da Cloudflare (as chaves vêm da API do Supabase; nunca de parâmetros, arquivos ou chat) ── */
+    T({ id: 'cloudflare.worker.secrets.sync', label: 'Enviar as chaves do Supabase para os secrets do Worker (Cloudflare)', kind: 'secret.write', provider: 'cloudflare', environment: 'production', params: 'name (nome do Worker, já publicado), projectRef (projeto Supabase)',
+      validate: (p) => first(WORKER_NAME.test(String(p.name ?? '')) ? null : 'name inválido (minúsculas, números e hífen)', SB_REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido'),
+      resource: (p) => `Worker ${p.name} ← chaves do Supabase ${p.projectRef}`,
+      run: async (p) => {
+        const name = String(p.name); const a = await cfAcc();
+        try { await cf(`/accounts/${a}/workers/scripts/${name}/settings`); } catch { throw new Error(`O Worker "${name}" ainda não existe na Cloudflare: publique o site primeiro (project.deploy).`); }
+        const k = await (await ports.supabase(String(p.projectRef))).apiKeys(String(p.projectRef));
+        const put = async (n: string, v: string) => { await cf(`/accounts/${a}/workers/scripts/${name}/secrets`, { method: 'PUT', body: JSON.stringify({ name: n, text: v, type: 'secret_text' }) }); };
+        const names = ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'];
+        await put('SUPABASE_URL', k.url); await put('SUPABASE_PUBLISHABLE_KEY', k.publishable);
+        if (k.secret) { await put('SUPABASE_SECRET_KEY', k.secret); names.push('SUPABASE_SECRET_KEY'); }
+        return { worker: name, secrets: names };
+      },
+      check: async (p) => {
+        try { const have = ((await cf(`/accounts/${await cfAcc()}/workers/scripts/${p.name}/secrets`)) as { name: string }[]).map((x) => x.name); return ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'].every((n) => have.includes(n)) ? { state: 'done', result: { worker: String(p.name), secrets: have.filter((n) => n.startsWith('SUPABASE_')), confirmed: true } } : { state: 'absent' }; } catch { return { state: 'absent' }; }
       },
       verify: async (_p, r) => ((r as { secrets?: string[] }).secrets ?? []).includes('SUPABASE_URL') }),
 

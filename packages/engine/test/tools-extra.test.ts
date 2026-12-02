@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { badScaffold, buildTools, lintSql, type Ports } from '../../../apps/api/src/tools';
+import { badScaffold, badVars, buildTools, lintSql, SITE_WRANGLER, type Ports } from '../../../apps/api/src/tools';
 import { agentFor } from '@uob/engine';
 
 const ZONE = 'a'.repeat(32);
@@ -289,5 +289,47 @@ describe('Supabase: criar projeto, aplicar schema e levar chaves', () => {
       { id: 's6', tool: 'project.deploy', params: { repo }, dependsOn: ['s5'] },
     ];
     expect(validatePlan(specs, tools)).toEqual([]);
+  });
+});
+
+describe('Cloudflare: variáveis e secrets do Worker', () => {
+  const REF = 'abcdefghij0123456789';
+  const keys = { url: 'https://abc.supabase.co', publishable: 'sb_publishable_xyz', secret: 'sb_secret_TOPSECRET_value_123' };
+  const world = (workerExists = true, have: string[] = []) => mk((c) => {
+    if (c.url.endsWith(`/workers/scripts/meu-site/settings`)) return workerExists ? cfOk({}) : { status: 404, body: { success: false, errors: [{ message: 'not found' }] } };
+    if (c.url.endsWith('/secrets') && c.method === 'PUT') return cfOk({ name: c.body.name });
+    if (c.url.endsWith('/secrets') && c.method === 'GET') return cfOk(have.map((name) => ({ name, type: 'secret_text' })));
+    return undefined;
+  }, { supabase: async () => ({ apiKeys: async () => keys }) });
+  it('variáveis: só nomes em maiúsculas, sem segredo e sem nome de segredo; entram no wrangler.toml', () => {
+    expect(badVars(undefined)).toBeNull(); expect(badVars({ APP_NAME: 'Loja' })).toBeNull();
+    expect(badVars({ app: 'x' })).toMatch(/nome de variável/); expect(badVars({ SUPABASE_SECRET_KEY: 'x' })).toMatch(/segredos/); expect(badVars({ API_KEY: 'x' })).toMatch(/segredos/);
+    expect(badVars({ A_B: 'ghp_' + 'x'.repeat(36) })).toMatch(/segredo/); expect(badVars({ A_B: 'x'.repeat(201) })).toMatch(/200/); expect(badVars({ A_B: 1 })).toMatch(/texto/);
+    expect(badVars(Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`V_${i}`, 'x'])))).toMatch(/10/); expect(badVars([1])).toMatch(/objeto/);
+    const toml = SITE_WRANGLER('meu-site', { APP_NAME: 'Loja "X"' }); expect(toml).toContain('[vars]'); expect(toml).toContain('APP_NAME = "Loja \\"X\\""'); expect(SITE_WRANGLER('meu-site')).not.toContain('[vars]');
+    const { tools } = mk(() => undefined); expect(tools['project.deploy']!.validate({ repo: 'eu/site', vars: { token: 'x' } })).toMatch(/nome de variável/); expect(tools['project.deploy']!.validate({ repo: 'eu/site', vars: { APP_NAME: 'Loja' } })).toBeNull();
+  });
+  it('secrets do Worker: valida, exige Worker publicado, envia pela API e não devolve valores', async () => {
+    const w = world(); const t = w.tools['cloudflare.worker.secrets.sync']!; const p = { name: 'meu-site', projectRef: REF };
+    expect(t.validate(p)).toBeNull(); expect(t.validate({ ...p, name: 'Meu Site' })).toMatch(/name/); expect(t.validate({ ...p, projectRef: 'x' })).toMatch(/projectRef/);
+    const r = await t.run(p, {} as never) as { secrets: string[] };
+    expect(r.secrets).toEqual(['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SECRET_KEY']);
+    const puts = w.calls.filter((c) => c.method === 'PUT'); expect(puts.map((c) => c.body.name)).toEqual(r.secrets); expect(puts.every((c) => c.body.type === 'secret_text')).toBe(true);
+    expect(puts.find((c) => c.body.name === 'SUPABASE_SECRET_KEY')!.body.text).toBe(keys.secret);
+    expect(JSON.stringify(r)).not.toContain('TOPSECRET'); expect(t.resource(p)).not.toContain('TOPSECRET');
+    await expect(world(false).tools['cloudflare.worker.secrets.sync']!.run(p, {} as never)).rejects.toThrow(/publique o site primeiro/);
+    expect((await world(true, ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY']).tools['cloudflare.worker.secrets.sync']!.check!(p, {} as never)).state).toBe('done');
+    expect((await world(true, []).tools['cloudflare.worker.secrets.sync']!.check!(p, {} as never)).state).toBe('absent');
+  });
+  it('agente de chaves separado: o plano completo (deploy → chaves do Worker → registro) passa na validação', async () => {
+    const { validatePlan } = await import('@uob/engine'); const { tools } = world();
+    const steps = [
+      { id: 's1', tool: 'github.repo.create', params: { repo: 'eu/meu-site' } },
+      { id: 's2', tool: 'supabase.project.create', params: { account: 'conta-a', name: 'meu-site' } },
+      { id: 's3', tool: 'project.secrets.sync', params: { repo: 'eu/meu-site', projectRef: '{{s2.ref}}' }, dependsOn: ['s1', 's2'] },
+      { id: 's4', tool: 'project.deploy', params: { repo: 'eu/meu-site', name: 'meu-site', vars: { APP_NAME: 'Loja' } }, dependsOn: ['s3'] },
+      { id: 's5', tool: 'cloudflare.worker.secrets.sync', params: { name: 'meu-site', projectRef: '{{s2.ref}}' }, dependsOn: ['s2', 's4'] }];
+    expect(validatePlan(steps as never, tools)).toEqual([]);
+    expect(agentFor(tools['cloudflare.worker.secrets.sync']!)).toBe('secrets'); expect(agentFor(tools['project.secrets.sync']!)).toBe('secrets'); expect(agentFor(tools['project.deploy']!)).toBe('cloud');
   });
 });
