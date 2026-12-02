@@ -2,6 +2,9 @@
 
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
+## 2026-12-02
+- `wrangler.toml`: KV `VAULT` fixado no namespace `uob-vault`.
+
 ## 2026-12-01
 - Geração de projetos a partir de linguagem natural: `github.repo.create` + `project.scaffold` (varredura de segredos, sem workflows/.env/scripts de instalação).
 - Conector Cloudflare completo: Workers, publicações, namespaces KV (sem valores), zonas, DNS (listar e criar/atualizar com aprovação).
