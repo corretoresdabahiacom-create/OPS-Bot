@@ -140,6 +140,14 @@ async function client(env: Env, id: string, fetcher: typeof fetch, autonomous = 
   if (!sealed) throw new HttpError(404, 'Credencial revogada.');
   return new SupabaseManagement(await unseal(sealed, requireVault(env), id), fetcher);
 }
+/** Acha a conta ATIVA que já usa este mesmo token (a mesma conta Supabase cadastrada com outro nome ou com erro de digitação). */
+async function accountWithToken(env: Env, token: string): Promise<SupabaseAccount | null> {
+  for (const a of (await listAccounts(env)).filter((x) => x.status === 'active')) {
+    const sealed = await env.VAULT.get(secretKey(a.id)); if (!sealed) continue;
+    try { if (safeEqual(await unseal(sealed, requireVault(env), a.id), token)) return a; } catch { /* segredo ilegível: ignora */ }
+  }
+  return null;
+}
 const occupies = (status: string) => !/PAUSED|REMOVED|INACTIVE/i.test(status);
 async function refresh(env: Env, acc: SupabaseAccount, fetcher: typeof fetch): Promise<SupabaseAccount> {
   try {
@@ -632,6 +640,16 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       const limit = Math.max(1, Math.min(100, Math.floor(Number(b.projectLimit) || 2)));
       const api = new SupabaseManagement(b.token.trim(), fetcher);
       const [orgs, projects] = await Promise.all([safeOrganizations(api), api.projects()]); // valida antes de guardar
+      const same = await accountWithToken(env, b.token.trim()); // mesma conta Supabase já cadastrada: atualiza em vez de duplicar
+      const sameLabel = same ? null : (await listAccounts(env)).find((x) => x.status === 'active' && x.label.toLowerCase() === label.toLowerCase());
+      const reuse = same ?? sameLabel ?? null;
+      if (reuse) {
+        if (!same) await env.VAULT.put(secretKey(reuse.id), await seal(b.token.trim(), requireVault(env), reuse.id)); // mesmo nome, token novo: troca o token
+        const upd: SupabaseAccount = { ...reuse, label, projectLimit: limit, organizations: orgs.map((o) => o.name), projectCount: projects.filter((p) => occupies(p.status)).length, lastCheckedAt: Date.now() };
+        await env.VAULT.put(metaKey(reuse.id), JSON.stringify(upd));
+        await aud('supabase.account.update', `${label}${same ? ' (token já cadastrado: sem duplicar)' : ' (token trocado)'}`);
+        return json(upd, 200);
+      }
       const id = crypto.randomUUID();
       await env.VAULT.put(secretKey(id), await seal(b.token.trim(), requireVault(env), id));
       const acc: SupabaseAccount = { id, label, authMethod: 'pat', projectLimit: limit, organizations: orgs.map((o) => o.name),
@@ -639,6 +657,24 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       await env.VAULT.put(metaKey(id), JSON.stringify(acc));
       await aud('supabase.account.add', `${label}`);
       return json(acc, 201);
+    }
+
+    if (pathname === '/api/supabase/accounts/dedupe' && m === 'POST') { // junta contas repetidas (mesmo token) e apaga as revogadas do histórico
+      const all = await listAccounts(env); const binds = await readAll<ProjectBinding>(env, 'binding:');
+      const keep = new Map<string, SupabaseAccount>(); let merged = 0, purged = 0;
+      for (const a of all.filter((x) => x.status === 'active')) {
+        const sealed = await env.VAULT.get(secretKey(a.id)); if (!sealed) continue;
+        let tok = ''; try { tok = await unseal(sealed, requireVault(env), a.id); } catch { continue; }
+        const first = keep.get(tok);
+        if (!first) { keep.set(tok, a); continue; }
+        const win = binds.some((x) => x.accountId === a.id) && !binds.some((x) => x.accountId === first.id) ? a : first; const lose = win === a ? first : a;
+        for (const x of binds.filter((y) => y.accountId === lose.id)) await env.VAULT.put(bindKey(x.projectId), JSON.stringify({ ...x, accountId: win.id }));
+        await env.VAULT.delete(secretKey(lose.id)); await env.VAULT.delete(metaKey(lose.id)); merged++; keep.set(tok, win);
+      }
+      const used = new Set((await readAll<ProjectBinding>(env, 'binding:')).map((x) => x.accountId));
+      for (const a of (await listAccounts(env)).filter((x) => x.status !== 'active' && !used.has(x.id))) { await env.VAULT.delete(secretKey(a.id)); await env.VAULT.delete(metaKey(a.id)); purged++; }
+      await aud('supabase.account.dedupe', `repetidas=${merged} revogadas apagadas=${purged}`);
+      return json({ merged, purged, accounts: await listAccounts(env) });
     }
 
     const accMatch = pathname.match(/^\/api\/supabase\/accounts\/([\w-]+)(\/(projects|refresh|migrations))?$/);
@@ -667,6 +703,11 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
         const next = { ...acc, label: b.label?.trim().slice(0, 60) || acc.label, projectLimit: b.projectLimit ? Math.max(1, Math.floor(b.projectLimit)) : acc.projectLimit };
         await env.VAULT.put(metaKey(id), JSON.stringify(next));
         return json(next);
+      }
+      if (!sub && m === 'DELETE' && new URL(req.url).searchParams.get('purge') === '1') { // remove de vez (conta errada/repetida); recusa se houver projeto vinculado
+        if ((await readAll<ProjectBinding>(env, 'binding:')).some((x) => x.accountId === id)) throw new HttpError(409, 'Há projetos vinculados a esta conta; troque o vínculo antes de removê-la.');
+        await env.VAULT.delete(secretKey(id)); await env.VAULT.delete(metaKey(id)); await aud('supabase.account.purge', acc.label);
+        return json({ ok: true });
       }
       if (!sub && m === 'DELETE') { // revoga: apaga o segredo, mantém metadados para histórico
         await env.VAULT.delete(secretKey(id));

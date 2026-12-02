@@ -486,6 +486,23 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     await w.post('/api/apps', { name: 'Loja', githubAccount: 'dono', repo: 'dono/loja' });
     expect(((await (await w.get('/api/apps')).json()) as { localFolder?: string }[])[0]!.localFolder).toBeUndefined();
   });
+  it('contas Supabase: o mesmo token não vira conta duplicada; limpar repetidas e remover de vez', async () => {
+    const w = world(); await w.ready();
+    const T1 = 'sbp_' + 'a'.repeat(40), T2 = 'sbp_' + 'b'.repeat(40);
+    expect((await w.post('/api/supabase/accounts', { label: 'conta-a', token: T1, projectLimit: 2 })).status).toBe(201);
+    expect((await w.post('/api/supabase/accounts', { label: 'conta-a-com-erro', token: T1, projectLimit: 2 })).status).toBe(200); // mesmo token: atualiza
+    expect((await w.post('/api/supabase/accounts', { label: 'CONTA-A-COM-ERRO', token: T2, projectLimit: 2 })).status).toBe(200); // mesmo nome: troca o token
+    let list = (await (await w.get('/api/supabase/accounts')).json()) as { id: string; label: string }[]; expect(list).toHaveLength(1); expect(list[0]!.label).toBe('CONTA-A-COM-ERRO');
+    expect((await w.post('/api/supabase/accounts', { label: 'conta-b', token: 'sbp_' + 'c'.repeat(40), projectLimit: 2 })).status).toBe(201);
+    list = (await (await w.get('/api/supabase/accounts')).json()) as typeof list; expect(list).toHaveLength(2);
+    const del = (id: string, q = '') => handle(new Request(`https://x/api/supabase/accounts/${id}${q}`, { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }), w.env, w.f);
+    expect((await del(list[1]!.id, '?purge=1')).status).toBe(200);
+    expect(((await (await w.get('/api/supabase/accounts')).json()) as unknown[]).length).toBe(1);
+    expect((await del(list[0]!.id)).status).toBe(200); // revoga (fica no histórico)
+    const d = (await (await w.post('/api/supabase/accounts/dedupe')).json()) as { purged: number };
+    expect(d.purged).toBe(1); expect(((await (await w.get('/api/supabase/accounts')).json()) as unknown[]).length).toBe(0);
+    expect((await handle(new Request('https://x/api/supabase/accounts/dedupe', { method: 'POST' }), w.env, w.f)).status).toBe(401);
+  });
   it('projeto novo com banco termina registrando o app (referência {{s2.ref}} validada)', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     const REF = 'abcdefghij0123456789';
