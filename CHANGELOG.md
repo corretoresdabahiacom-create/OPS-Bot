@@ -3,6 +3,7 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-02
+- Corrige "Illegal invocation" nas ferramentas do GitHub/Cloudflare no Worker (fetch nativo chamado como método): todos os fetch são embrulhados.
 - Chat: quando o plano da IA é recusado, a resposta passa a dizer "Não criei nenhuma tarefa" + motivo, em vez de manter o texto otimista da IA.
 - Chat: a IA só propõe. Se o texto dela disser que algo foi criado/feito, o painel acrescenta aviso de que nada foi executado (e instrução do sistema proíbe a afirmação).
 - Chat: troca automática de IA. Se a IA que respondeu só pode ler (e propôs escrita), ou entregou plano inválido/cortado após 1 reparo, o bot tenta a próxima da cadeia na mesma conversa.

@@ -128,3 +128,18 @@ describe('conector Cloudflare completo', () => {
     await expect(tools['cloudflare.zones']!.run({}, {} as never)).rejects.toThrow(/Cloudflare 403: sem permissão/);
   });
 });
+
+describe('Workers: fetch nativo não pode ser chamado como método ("Illegal invocation")', () => {
+  it('as ferramentas funcionam com um fetch que recusa `this` diferente do global', async () => {
+    const { portsFor } = await import('../../../apps/api/src/index');
+    // fetch "nativo" simulado: lança se for chamado com this = outro objeto
+    const strict = function (this: unknown, input: unknown): Promise<Response> {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation: function called with incorrect `this` reference.');
+      return Promise.resolve(new Response(JSON.stringify({ login: 'eu' })));
+    } as unknown as typeof fetch;
+    const ports = portsFor({ VAULT: { get: async () => null } } as never, strict);
+    await expect(ports.fetcher('https://api.github.com/user')).resolves.toBeInstanceOf(Response);
+    const holder = { f: ports.fetcher }; // o mesmo padrão de this.f(...) usado nos conectores
+    await expect(holder.f('https://x')).resolves.toBeInstanceOf(Response);
+  });
+});

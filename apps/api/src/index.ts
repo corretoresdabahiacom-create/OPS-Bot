@@ -241,7 +241,10 @@ async function credGate(env: Env, autonomous: boolean): Promise<void> {
 const loadTask = async (env: Env, id: string): Promise<Task> => { const r = await env.VAULT.get(taskKey(id)); if (!r) throw new HttpError(404, 'Tarefa não encontrada.'); return JSON.parse(r) as Task; };
 const saveTask = (env: Env) => async (t: Task) => { await env.VAULT.put(taskKey(t.id), JSON.stringify(t)); };
 
-function portsFor(env: Env, fetcher: typeof fetch): Ports {
+/** No Workers, chamar o fetch nativo como método de outro objeto (ports.fetcher(...)) dá "Illegal invocation": sempre embrulhar. */
+const unbound = (f: typeof fetch): typeof fetch => ((input, init) => f(input, init)) as typeof fetch;
+export function portsFor(env: Env, fetcher0: typeof fetch): Ports {
+  const fetcher = unbound(fetcher0);
   return {
     fetcher,
     github: async () => (await connToken(env, 'github', undefined, true)).token,
@@ -461,7 +464,7 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
   return { reply: honest(reply, true), task: await runTask(env, fetcher, task, ctx) };
 }
 
-export async function handle(req: Request, env0: Env, fetcher: typeof fetch = fetch): Promise<Response> {
+export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((input, init) => fetch(input, init)) as typeof fetch): Promise<Response> {
   const env: Env = { ...env0, VAULT: trackedKV(env0.VAULT) }; fetchers.set(env, fetcher);
   const { pathname } = new URL(req.url);
   const m = req.method;
