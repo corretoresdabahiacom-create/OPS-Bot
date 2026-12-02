@@ -439,6 +439,17 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect(w.provCalls).toEqual(['generativelanguage.googleapis.com', 'api.groq.com']);
     expect(r.reply).not.toContain('Não consegui montar'); expect(r.task?.state).toBe('awaiting_approval'); expect(r.reply).toContain('groq');
   });
+  it('chat: IA que afirma "criado com sucesso" sem plano recebe aviso de que nada foi feito', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
+    w.llm.push(JSON.stringify({ reply: 'Projeto criado com sucesso!', plan: null }));
+    const r = (await (await w.post('/api/chat', { message: 'crie um projeto' })).json()) as { reply: string; task: unknown };
+    expect(r.task).toBeNull(); expect(r.reply).toContain('Nenhuma tarefa foi criada');
+    w.llm.push(JSON.stringify({ reply: 'Pronto, criei a branch.', plan: { title: 'b', steps: [{ id: 's1', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/y' } }] } }));
+    const r2 = (await (await w.post('/api/chat', { message: 'crie a branch' })).json()) as { reply: string; task: { state: string } };
+    expect(r2.task.state).toBe('awaiting_approval'); expect(r2.reply).toContain('Nada roda antes da sua aprovação');
+    w.llm.push(JSON.stringify({ reply: 'Vou criar a branch; aguarde a sua aprovação.', plan: null }));
+    expect(((await (await w.post('/api/chat', { message: 'x' })).json()) as { reply: string }).reply).not.toContain('Atenção'); // futuro/proposta: sem alarme
+  });
   it('custos: o chat registra tokens e respeita o limite mensal', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     await w.post('/api/chat', { message: 'oi' });
