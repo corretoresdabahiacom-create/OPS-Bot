@@ -3,6 +3,7 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-02
+- Chat: quando o plano da IA é recusado, a resposta passa a dizer "Não criei nenhuma tarefa" + motivo, em vez de manter o texto otimista da IA.
 - Chat: a IA só propõe. Se o texto dela disser que algo foi criado/feito, o painel acrescenta aviso de que nada foi executado (e instrução do sistema proíbe a afirmação).
 - Chat: troca automática de IA. Se a IA que respondeu só pode ler (e propôs escrita), ou entregou plano inválido/cortado após 1 reparo, o bot tenta a próxima da cadeia na mesma conversa.
 - Chat: limite de saída da IA sobe de 1500 para 4000 tokens (projetos com vários arquivos eram cortados); JSON cortado leva 1 nova tentativa e nunca é mostrado cru no painel.

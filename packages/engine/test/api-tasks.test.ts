@@ -437,7 +437,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     w.llm.push(plan, plan);
     const r = (await (await w.post('/api/chat', { message: 'crie a branch feat/x' })).json()) as { reply: string; task: { state: string } | null };
     expect(w.provCalls).toEqual(['generativelanguage.googleapis.com', 'api.groq.com']);
-    expect(r.reply).not.toContain('Não consegui montar'); expect(r.task?.state).toBe('awaiting_approval'); expect(r.reply).toContain('groq');
+    expect(r.reply).not.toContain('Não criei nenhuma tarefa'); expect(r.task?.state).toBe('awaiting_approval'); expect(r.reply).toContain('groq');
   });
   it('chat: IA que afirma "criado com sucesso" sem plano recebe aviso de que nada foi feito', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
@@ -447,6 +447,10 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     w.llm.push(JSON.stringify({ reply: 'Pronto, criei a branch.', plan: { title: 'b', steps: [{ id: 's1', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/y' } }] } }));
     const r2 = (await (await w.post('/api/chat', { message: 'crie a branch' })).json()) as { reply: string; task: { state: string } };
     expect(r2.task.state).toBe('awaiting_approval'); expect(r2.reply).toContain('Nada roda antes da sua aprovação');
+    // plano recusado: o texto otimista da IA ("Montei o plano") não pode sobreviver
+    w.llm.push(JSON.stringify({ reply: 'Montei o plano; aguarde sua aprovação', plan: { title: 'x', steps: [{ id: 's1', tool: 'ferramenta.inexistente', params: {} }] } }), JSON.stringify({ reply: 'Montei o plano; aguarde sua aprovação', plan: { title: 'x', steps: [{ id: 's1', tool: 'ferramenta.inexistente', params: {} }] } }));
+    const r3 = (await (await w.post('/api/chat', { message: 'faça algo' })).json()) as { reply: string; task: unknown };
+    expect(r3.task).toBeNull(); expect(r3.reply).toContain('Não criei nenhuma tarefa'); expect(r3.reply).not.toContain('Montei o plano');
     w.llm.push(JSON.stringify({ reply: 'Vou criar a branch; aguarde a sua aprovação.', plan: null }));
     expect(((await (await w.post('/api/chat', { message: 'x' })).json()) as { reply: string }).reply).not.toContain('Atenção'); // futuro/proposta: sem alarme
   });
