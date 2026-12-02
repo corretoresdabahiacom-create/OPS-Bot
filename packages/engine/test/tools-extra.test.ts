@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { badScaffold, buildTools, type Ports } from '../../../apps/api/src/tools';
+import { badScaffold, buildTools, lintSql, type Ports } from '../../../apps/api/src/tools';
 import { agentFor } from '@uob/engine';
 
 const ZONE = 'a'.repeat(32);
 type Call = { method: string; url: string; body?: any };
-function mk(handler: (c: Call) => { status?: number; body: unknown } | undefined) {
+function mk(handler: (c: Call) => { status?: number; body: unknown } | undefined, extra: Record<string, unknown> = {}) {
   const calls: Call[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const c: Call = { method: init?.method ?? 'GET', url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(c); const r = handler(c) ?? { status: 404, body: { message: 'nf' } };
     return new Response(JSON.stringify(r.body), { status: r.status ?? 200 });
   };
-  const ports = { fetcher, github: async () => 'tok', cloudflare: async () => ({ token: 'cft', account: 'acc1' }) } as unknown as Ports;
+  const ports = { fetcher, github: async () => 'tok', cloudflare: async () => ({ token: 'cft', account: 'acc1' }), ...extra } as unknown as Ports;
   return { tools: buildTools(ports, 'dono/app'), calls };
 }
 const cfOk = (result: unknown) => ({ body: { success: true, result } });
@@ -209,5 +209,85 @@ describe('project.deploy (site estático na Cloudflare)', () => {
     await expect(world({ runs: run('completed', 'failure') }).tools['project.deploy']!.check!(p, st)).rejects.toThrow(/failure/);
     const ok = await world({ runs: run('completed', 'success') }).tools['project.deploy']!.check!(p, st);
     expect(ok).toMatchObject({ state: 'done', result: { url: 'https://site.conta.workers.dev' } });
+  });
+});
+
+describe('banco do projeto: SQL seguro por padrão', () => {
+  const ok = 'create table public.notas (id uuid primary key default gen_random_uuid(), user_id uuid references auth.users(id), texto text);\nalter table public.notas enable row level security;\ncreate policy "dono" on public.notas for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());';
+  it('aceita tabela com RLS e política por usuário', () => expect(lintSql(ok)).toBeNull());
+  it('recusa tabela sem RLS, política aberta, grant, drop, definer sem search_path e escrita em auth', () => {
+    expect(lintSql('create table public.x (id int);')).toMatch(/RLS/);
+    expect(lintSql(ok + '\ncreate policy "abre" on public.notas for select to anon using (true);')).toMatch(/aberta/);
+    expect(lintSql(ok + '\ngrant all on public.notas to anon;')).toMatch(/GRANT/);
+    expect(lintSql('drop schema public cascade;')).toMatch(/DROP/);
+    expect(lintSql('create function f() returns int language sql security definer as $$ select 1 $$;')).toMatch(/search_path/);
+    expect(lintSql('delete from auth.users;')).toMatch(/sistema/);
+    expect(lintSql('alter table public.notas disable row level security;')).toMatch(/DISABLE/);
+    expect(lintSql('-- só comentário')).toMatch(/comentários/); expect(lintSql('')).toMatch(/obrigatório/);
+    expect(lintSql('x'.repeat(60_001))).toMatch(/grande/);
+  });
+  it('comentário não esconde nem simula comando', () => { expect(lintSql('-- drop schema x\n' + ok)).toBeNull(); expect(lintSql('/* ok */ drop schema x;')).toMatch(/DROP/); });
+});
+
+describe('Supabase: criar projeto, aplicar schema e levar chaves', () => {
+  const REF = 'abcdefghij0123456789';
+  const sql = 'create table public.notas (id int primary key);\nalter table public.notas enable row level security;';
+  const sbWorld = (state: { status?: string; applied?: string | null; keys?: { secret: string | null } } = {}) => {
+    const queries: string[] = []; const puts: Call[] = []; let created: unknown = null;
+    const api = { query: async (_r: string, q: string) => { queries.push(q); if (/select sha from public\.uob_applied/.test(q)) { if (state.applied === undefined) throw new Error('relation does not exist'); return state.applied ? [{ sha: state.applied }] : []; } if (/select 1 from/.test(q)) return [{ '?column?': 1 }]; return []; },
+      apiKeys: async () => ({ url: `https://${REF}.supabase.co`, publishable: 'sb_publishable_PUB', secret: state.keys?.secret === null ? null : 'sb_secret_SEGREDO' }) };
+    const w = mk((c) => {
+      if (c.url.endsWith('/user')) return { body: { login: 'eu' } };
+      if (c.url.endsWith('/repos/eu/site')) return { body: { default_branch: 'main' } };
+      if (c.url.endsWith('/actions/secrets/public-key')) return { body: { key: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), key_id: 'k1' } };
+      if (c.url.includes('/actions/secrets/') && c.method === 'PUT') { puts.push(c); return { status: 201, body: {} }; }
+      if (c.url.endsWith('/actions/secrets')) return { body: { secrets: puts.map((x) => ({ name: x.url.split('/').pop() })) } };
+      if (c.url.includes('/contents/public/supabase-config.js')) { if (c.method === 'PUT') { puts.push(c); return { status: 201, body: {} }; } return undefined; }
+    }, {
+      supabase: async () => api,
+      supabaseNew: async (o: { account: string; name: string }) => { created = o; return { ref: REF, name: o.name, status: 'COMING_UP', account: 'Conta A' }; },
+      supabaseProjects: async () => ({ account: 'Conta A', projects: state.status ? [{ ref: REF, name: 'meu-app', status: state.status }] : [] }),
+    });
+    return { ...w, queries, puts, created: () => created };
+  };
+  it('create: exige conta e nome, cria e acompanha até ficar ativo', async () => {
+    const w = sbWorld({ status: 'COMING_UP' }); const t = w.tools['supabase.project.create']!; const p = { account: 'conta a', name: 'meu-app' };
+    expect(t.validate(p)).toBeNull(); expect(t.validate({ name: 'meu-app' })).toMatch(/account/); expect(t.validate({ account: 'x@y.com' })).toMatch(/name/); expect(t.validate({ ...p, region: 'x' })).toMatch(/region/);
+    expect(await t.run(p, {} as never)).toMatchObject({ ref: REF, account: 'Conta A' }); expect(w.created()).toMatchObject({ account: 'conta a', name: 'meu-app' });
+    expect((await t.check!(p, { startedAt: 0 } as never)).state).toBe('pending');
+    expect((await sbWorld({ status: 'ACTIVE_HEALTHY' }).tools['supabase.project.create']!.check!(p, {} as never))).toMatchObject({ state: 'done', result: { ref: REF } });
+    expect((await sbWorld().tools['supabase.project.create']!.check!(p, {} as never)).state).toBe('absent');
+  });
+  it('schema.apply: valida SQL, roda numa transação com marcador e é idempotente', async () => {
+    const w = sbWorld({ applied: undefined }); const t = w.tools['supabase.schema.apply']!; const p = { projectRef: REF, name: 'inicial', sql };
+    expect(t.validate(p)).toBeNull(); expect(t.validate({ ...p, sql: 'create table public.x (id int);' })).toMatch(/RLS/); expect(t.validate({ ...p, projectRef: 'x' })).toMatch(/projectRef/);
+    expect((await t.check!(p, {} as never)).state).toBe('absent');
+    await t.run(p, {} as never); const q = w.queries.find((x) => x.startsWith('begin;'))!; expect(q).toContain('commit;'); expect(q).toContain('uob_applied'); expect(q).toContain('enable row level security');
+    const sha = (await t.run(p, {} as never) as { sha: string }).sha;
+    expect((await sbWorld({ applied: sha }).tools['supabase.schema.apply']!.check!(p, {} as never)).state).toBe('done');
+    await expect(sbWorld({ applied: 'outro' }).tools['supabase.schema.apply']!.check!(p, {} as never)).rejects.toThrow(/outro conteúdo/);
+  });
+  it('secrets.sync: chaves vão cifradas para os secrets; só a publishable e a URL ficam em arquivo; a secret nunca', async () => {
+    const w = sbWorld(); const t = w.tools['project.secrets.sync']!; const p = { repo: 'eu/site', projectRef: REF };
+    expect(t.validate(p)).toBeNull(); expect(t.validate({ ...p, repo: 'dono/app' })).toMatch(/próprio bot/);
+    const r = await t.run(p, {} as never) as { secrets: string[] };
+    expect(r.secrets).toEqual(['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SECRET_KEY']);
+    const sec = w.puts.filter((c) => c.url.includes('/actions/secrets/')); expect(sec).toHaveLength(3); for (const c of sec) expect(JSON.stringify(c.body)).not.toContain('SEGREDO');
+    const cfg = atob(w.puts.find((c) => c.url.includes('supabase-config.js'))!.body.content);
+    expect(cfg).toContain('sb_publishable_PUB'); expect(cfg).not.toContain('SEGREDO'); expect(JSON.stringify(r)).not.toContain('SEGREDO');
+    expect((await t.check!(p, {} as never)).state).toBe('done');
+    const noSecret = sbWorld({ keys: { secret: null } }); expect(((await noSecret.tools['project.secrets.sync']!.run(p, {} as never)) as { secrets: string[] }).secrets).toEqual(['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY']);
+  });
+  it('plano completo com banco passa na validação e cada etapa tem agente', async () => {
+    const { validatePlan } = await import('@uob/engine'); const { tools } = sbWorld(); const repo = 'eu/site';
+    const specs = [
+      { id: 's1', tool: 'github.repo.create', params: { repo } },
+      { id: 's2', tool: 'supabase.project.create', params: { account: 'conta a', name: 'meu-app' } },
+      { id: 's3', tool: 'supabase.schema.apply', params: { projectRef: REF, name: 'inicial', sql }, dependsOn: ['s2'] },
+      { id: 's4', tool: 'project.scaffold', params: { repo, branch: 'main', files }, dependsOn: ['s1'] },
+      { id: 's5', tool: 'project.secrets.sync', params: { repo, projectRef: REF }, dependsOn: ['s3', 's4'] },
+      { id: 's6', tool: 'project.deploy', params: { repo }, dependsOn: ['s5'] },
+    ];
+    expect(validatePlan(specs, tools)).toEqual([]);
   });
 });

@@ -48,6 +48,22 @@ export const isMutating = (t: Tool) => !READ_KINDS.includes(t.kind);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const hashOf = (v: unknown) => sha256(JSON.stringify(v) ?? '');
 
+
+/** Referência a resultado de etapa anterior: "{{s2.ref}}". Resolvida só na execução, depois que a etapa citada termina. */
+const PH = /^\{\{([\w-]{1,40})\.([A-Za-z][\w]{0,30})\}\}$/;
+const phDummy = (field: string) => (field === 'ref' ? 'abcdefghij0123456789' : 'x1y2z3');
+const probeParams = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, typeof v === 'string' && PH.test(v) ? phDummy(PH.exec(v)![2]!) : v]));
+function resolveParams(task: Task, s: Step): string | null {
+  for (const [k, v] of Object.entries(s.params)) {
+    const m = typeof v === 'string' ? PH.exec(v) : null; if (!m) continue;
+    const src = task.steps.find((x) => x.id === m[1]);
+    const val = src && s.dependsOn.includes(src.id) && src.status === 'done' && src.result && typeof src.result === 'object' ? (src.result as Record<string, unknown>)[m[2]!] : undefined;
+    if (typeof val !== 'string' && typeof val !== 'number') return `Não consegui ler "${m[2]}" do resultado da etapa ${m[1]}.`;
+    s.params[k] = val;
+  }
+  return null;
+}
+
 /* ───────── Criação e validação do plano (DAG) ───────── */
 export interface StepSpec { id: string; tool: string; params?: Record<string, unknown>; dependsOn?: string[]; maxAttempts?: number }
 
@@ -62,7 +78,8 @@ export function validatePlan(specs: StepSpec[], tools: Registry): string[] {
     ids.add(s.id);
     const t = tools[s.tool];
     if (!t) { errs.push(`Ferramenta desconhecida: ${s.tool}`); continue; }
-    const e = t.validate(s.params ?? {});
+    for (const v of Object.values(s.params ?? {})) { const m = typeof v === 'string' ? PH.exec(v) : null; if (m && !(s.dependsOn ?? []).includes(m[1]!)) errs.push(`${s.id}: a referência {{${m[1]}.${m[2]}}} exige dependsOn: ["${m[1]}"]`); }
+    const e = t.validate(probeParams(s.params ?? {}));
     if (e) errs.push(`${s.id}: ${e}`);
   }
   const mut = new Map<string, number>();
@@ -156,6 +173,8 @@ async function runStep(task: Task, s: Step, d: Deps): Promise<void> {
   try {
     // 1. Política (kill switch + risco). Nada executa sem passar por aqui.
     if (s.status !== 'running') {
+      const phErr = resolveParams(task, s) ?? tool.validate(s.params); // referências viram valores reais ANTES da política e da aprovação; depois revalida
+      if (phErr) { s.status = 'failed'; s.error = phErr; return; }
       const dec = evaluate(stepOperation(task, s, tool), { actor: { id: 'orchestrator', kind: 'orchestrator' }, state: await d.state(), mode: d.mode, rules: d.rules, now: now() });
       s.risk = dec.risk; s.reason = dec.reason;
       if (dec.outcome === 'deny') { s.status = 'failed'; s.error = dec.reason; task.pendingAudit.push({ action: `engine.negado:${tool.id}`, resource: `${task.id}/${s.id}`, result: 'denied' }); return; }

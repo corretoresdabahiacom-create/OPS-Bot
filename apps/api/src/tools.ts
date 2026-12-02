@@ -8,6 +8,9 @@ export interface Ports {
   fetcher: typeof fetch;
   github(): Promise<string>;
   supabase(projectRef: string): Promise<SupabaseManagement>;
+  /** Cria um projeto na conta escolhida pelo dono (texto: rótulo/e-mail). A senha do banco fica no cofre; nunca volta. */
+  supabaseNew(o: { account: string; name: string; region: string }): Promise<{ ref: string; name: string; status: string; account: string }>;
+  supabaseProjects(account: string): Promise<{ account: string; projects: { ref: string; name: string; status: string }[] }>;
   cloudflare(): Promise<{ token: string; account: string }>;
   evidence(key: string, b64: string): Promise<void>;
   /** LEA (agente local no Windows): fila de jobs por dispositivo. */
@@ -73,11 +76,37 @@ const badDns = (p: Record<string, unknown>) => first(
   p.ttl === undefined || p.ttl === 1 || (Number(p.ttl) >= 60 && Number(p.ttl) <= 86400) ? null : 'ttl: 1 (automático) ou 60–86400',
   p.proxied === undefined || (typeof p.proxied === 'boolean' && String(p.type) !== 'TXT') ? null : 'proxied só para A/AAAA/CNAME');
 
+/* ───────── Banco do projeto gerado: SQL só passa se for seguro por padrão ───────── */
+const SQL_DENY: [RegExp, string][] = [
+  [/\bdrop\s+(database|schema|role|user|extension)\b/i, 'DROP de banco/esquema/papel/extensão'], [/\balter\s+(role|user|system|database)\b/i, 'ALTER de papel/sistema/banco'],
+  [/\bcreate\s+(role|user|extension|database|schema)\b/i, 'CREATE de papel/extensão/banco/esquema'], [/\b(grant|revoke)\b/i, 'GRANT/REVOKE (permissões não são alteradas por geração)'],
+  [/\btruncate\b/i, 'TRUNCATE'], [/\bcopy\b/i, 'COPY'], [/\bpg_(read|ls|sleep|terminate|cancel)\w*/i, 'funções pg_* perigosas'], [/\blo_(import|export)\b/i, 'lo_import/lo_export'],
+  [/\bset\s+(session\s+)?(role|session_authorization)\b/i, 'SET ROLE'], [/\bdisable\s+row\s+level\s+security\b/i, 'DISABLE ROW LEVEL SECURITY'], [/\bforce\s+row\s+level\s+security\b/i, 'FORCE RLS'],
+  [/\b(insert\s+into|update|delete\s+from|alter\s+table|drop\s+table|create\s+(table|policy))\s+(if\s+(not\s+)?exists\s+)?"?(auth|storage|vault|extensions|pg_catalog|information_schema|supabase_\w+)"?\./i, 'escrita em esquemas do sistema'],
+  [/\bto\s+(anon|public)\b[^;]*\b(using|with\s+check)\s*\(\s*true\s*\)/is, 'política aberta (true) para anon/public'],
+];
+export function lintSql(sql: unknown): string | null {
+  if (typeof sql !== 'string' || !sql.trim()) return 'sql obrigatório';
+  if (sql.length > 60_000) return 'sql grande demais (máx. 60 KB)';
+  const code = sql.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  if (!code.trim()) return 'sql só tem comentários';
+  for (const [re, why] of SQL_DENY) if (re.test(code)) return `SQL recusado: ${why}`;
+  if (/security\s+definer/i.test(code) && !/set\s+search_path/i.test(code)) return 'SQL recusado: função SECURITY DEFINER precisa de SET search_path';
+  for (const m of code.matchAll(/\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:"?public"?\.)?"?([\w]+)"?/gi)) {
+    const t = m[1]!; if (!new RegExp(`alter\\s+table\\s+(?:only\\s+)?(?:if\\s+exists\\s+)?(?:"?public"?\\.)?"?${t}"?\\s+enable\\s+row\\s+level\\s+security`, 'i').test(code)) return `A tabela ${t} precisa de "alter table ${t} enable row level security" (RLS obrigatório)`;
+  }
+  return null;
+}
+const sqlSha = async (sql: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sql)))).map((b) => b.toString(16).padStart(2, '0')).join('');
+const MIG_NAME = /^[\w-]{3,60}$/, SB_REF = /^[a-z0-9]{20}$/;
+
 /* ───────── Deploy de projeto gerado (site estático em Cloudflare Workers) ───────── */
 const WORKER_NAME = /^[a-z0-9][a-z0-9-]{1,40}$/;
 export const siteWorkerName = (repo: string) => repo.split('/')[1]!.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 export const SITE_WRANGLER = (name: string) => `name = "${name}"\ncompatibility_date = "2025-01-01"\n\n[assets]\ndirectory = "./public"\n`;
-export const SITE_WORKFLOW = ['name: deploy', 'on:', '  push: { branches: [main] }', '  workflow_dispatch:', 'concurrency: { group: deploy, cancel-in-progress: false }', 'jobs:', '  deploy:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: npx --yes wrangler@4 deploy', '        env:', '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}', '          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}', ''].join('\n');
+export const SITE_WORKFLOW = ['name: deploy', 'on:', '  push: { branches: [main] }', '  workflow_dispatch:', 'concurrency: { group: deploy, cancel-in-progress: false }', 'jobs:', '  deploy:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: npx --yes wrangler@4 deploy', '        env:', '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}', '          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
+  '      - name: Segredos do Worker (Supabase)', '        continue-on-error: true', '        run: |', '          for n in SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY; do', '            v="${!n}"', '            if [ -n "$v" ]; then printf %s "$v" | npx --yes wrangler@4 secret put "$n"; fi', '          done',
+  '        env:', '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}', '          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}', '          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}', '          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}', '          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}', ''].join('\n');
 
 export function buildTools(ports: Ports, selfRepo?: string): Registry {
   const gh = async (path: string, init: RequestInit = {}) => {
@@ -330,6 +359,61 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
         return { state: 'done', result: { conclusion: 'success', run: run.html_url, url: await workersUrl(token, account, name, ports.fetcher) } };
       },
       verify: async (_p, r) => (r as { conclusion?: string }).conclusion === 'success' && /^https:\/\//.test(String((r as { url?: string }).url)) }),
+
+
+    /* ── Banco de dados do projeto (Supabase): conta e nome SEMPRE informados pelo dono ── */
+    T({ id: 'supabase.project.create', label: 'Criar projeto Supabase na conta escolhida', kind: 'config.prod', provider: 'supabase', environment: 'production', params: 'account (rótulo/e-mail da conta Supabase informado pelo dono), name (nome do projeto, informado pelo dono), region? (padrão sa-east-1)', maxWaitMs: 12 * 60_000, timeoutMs: 40_000,
+      validate: (p) => first(String(p.account ?? '').trim().length >= 2 ? null : 'account: informe a conta Supabase (pergunte ao dono)', /^[\w .-]{3,60}$/.test(String(p.name ?? '')) ? null : 'name: 3 a 60 caracteres (letras, números, espaço, ponto, hífen) — pergunte ao dono', p.region === undefined || /^[a-z]{2}-[a-z]+-\d$/.test(String(p.region)) ? null : 'region inválida'),
+      resource: (p) => `conta ${p.account} → projeto "${p.name}"`,
+      run: async (p) => { const r = await ports.supabaseNew({ account: String(p.account), name: String(p.name), region: String(p.region ?? 'sa-east-1') }); return { ref: r.ref, name: r.name, account: r.account, status: r.status }; },
+      check: async (p) => {
+        const { projects } = await ports.supabaseProjects(String(p.account)); const f = projects.find((x) => x.name === String(p.name));
+        if (!f) return { state: 'absent' };
+        if (/^(COMING_UP|UNKNOWN|RESTORING)$/i.test(f.status)) return { state: 'pending' };
+        if (!/^ACTIVE/i.test(f.status)) throw new Error(`Projeto Supabase em estado "${f.status}".`);
+        return { state: 'done', result: { ref: f.ref, name: f.name, status: f.status } };
+      },
+      verify: async (_p, r) => SB_REF.test(String((r as { ref?: string }).ref ?? '')) }),
+
+    T({ id: 'supabase.schema.apply', label: 'Criar tabelas/regras do banco (SQL revisado, RLS obrigatório)', kind: 'migration.apply', provider: 'supabase', environment: 'production', params: 'projectRef, name (id da migração), sql (todas as tabelas com RLS ligado)',
+      validate: (p) => first(SB_REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido', MIG_NAME.test(String(p.name ?? '')) ? null : 'name inválido', lintSql(p.sql)), resource: (p) => `${p.projectRef}: ${p.name}`,
+      run: async (p) => {
+        const api = await ports.supabase(String(p.projectRef)); const sha = await sqlSha(String(p.sql));
+        await api.query(String(p.projectRef), `begin;\n${p.sql}\n;\ncreate table if not exists public.uob_applied (name text primary key, sha text not null, at timestamptz default now());\nalter table public.uob_applied enable row level security;\ninsert into public.uob_applied (name, sha) values ('${p.name}', '${sha}') on conflict (name) do nothing;\ncommit;`);
+        return { applied: p.name, sha };
+      },
+      check: async (p) => {
+        const api = await ports.supabase(String(p.projectRef)); const sha = await sqlSha(String(p.sql));
+        let rows: Record<string, unknown>[] = []; try { rows = await api.query(String(p.projectRef), `select sha from public.uob_applied where name = '${p.name}'`); } catch { return { state: 'absent' }; }
+        if (!rows.length) return { state: 'absent' };
+        if (rows[0]!.sha !== sha) throw new Error(`A migração "${p.name}" já foi aplicada com outro conteúdo: use outro name.`);
+        return { state: 'done', result: { applied: p.name, sha, confirmed: true } };
+      },
+      verify: async (p) => { const api = await ports.supabase(String(p.projectRef)); try { return (await api.query(String(p.projectRef), `select 1 from public.uob_applied where name = '${p.name}'`)).length === 1; } catch { return false; } } }),
+
+    T({ id: 'project.secrets.sync', label: 'Levar as chaves do Supabase para os secrets do GitHub (e do Worker, no deploy)', kind: 'secret.write', provider: 'github', environment: 'production', params: 'repo (dono/nome), projectRef',
+      validate: (p) => first(badRepo(p), isSelf(p.repo, selfRepo) ? 'o repositório do próprio bot não recebe chaves por aqui' : null, SB_REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido'), resource: (p) => `${p.repo} ← chaves do projeto ${p.projectRef}`,
+      run: async (p) => {
+        const repo = String(p.repo); const ghTok = await ports.github();
+        const me = ((await (await ok(await gh('/user'), 'ler conta')).json()) as { login: string }).login;
+        if (me.toLowerCase() !== repo.split('/')[0]!.toLowerCase()) throw new Error(`O repositório precisa ser da conta conectada (${me}).`);
+        const k = await (await ports.supabase(String(p.projectRef))).apiKeys(String(p.projectRef));
+        const names = ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'];
+        await putGithubSecret(ghTok, repo, 'SUPABASE_URL', k.url, ports.fetcher); await putGithubSecret(ghTok, repo, 'SUPABASE_PUBLISHABLE_KEY', k.publishable, ports.fetcher);
+        if (k.secret) { await putGithubSecret(ghTok, repo, 'SUPABASE_SECRET_KEY', k.secret, ports.fetcher); names.push('SUPABASE_SECRET_KEY'); }
+        // a chave pública (publishable) e a URL são públicas por desenho; a secret NUNCA vai para arquivo
+        const def = ((await (await ok(await gh(`/repos/${repo}`), 'ler repositório')).json()) as { default_branch: string }).default_branch;
+        const cfg = `window.SUPABASE_URL = ${JSON.stringify(k.url)};\nwindow.SUPABASE_PUBLISHABLE_KEY = ${JSON.stringify(k.publishable)};\n`;
+        const cur = await fileText(repo, 'public/supabase-config.js', def);
+        if (cur?.text !== cfg) await ok(await gh(`/repos/${repo}/contents/public/supabase-config.js`, { method: 'PUT', body: JSON.stringify({ message: 'chore: configuração pública do Supabase (OPS Bot)', content: b64(cfg), branch: def, ...(cur ? { sha: cur.sha } : {}) }) }), 'gravar public/supabase-config.js');
+        return { secrets: names, publicConfig: 'public/supabase-config.js' };
+      },
+      check: async (p) => {
+        const r = await gh(`/repos/${p.repo}/actions/secrets`); if (!r.ok) return { state: 'absent' };
+        const have = ((await r.json()) as { secrets: { name: string }[] }).secrets.map((x) => x.name);
+        return ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'].every((n) => have.includes(n)) ? { state: 'done', result: { secrets: have.filter((n) => n.startsWith('SUPABASE_')), confirmed: true } } : { state: 'absent' };
+      },
+      verify: async (_p, r) => ((r as { secrets?: string[] }).secrets ?? []).includes('SUPABASE_URL') }),
 
     /* ── Cloudflare: leitura ── */
     T({ id: 'cloudflare.workers.list', label: 'Listar Workers da conta', kind: 'read', provider: 'cloudflare', environment: 'production', params: '—', validate: () => null, resource: () => 'workers',

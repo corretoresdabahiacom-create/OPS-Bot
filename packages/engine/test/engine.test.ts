@@ -172,3 +172,29 @@ describe('agentes especialistas e auditor (Fase 8)', () => {
     const v = auditTask(t); expect(v.ok).toBe(true); expect(v.findings[0]!.level).toBe('aviso');
   });
 });
+
+describe('referências entre etapas ({{s1.campo}})', () => {
+  const REF = 'abcdefghij0123456789';
+  const mkTools = (log: Record<string, unknown>[]) => reg(
+    mk('criar', { run: async () => ({ ref: REF }) }),
+    mk('usar', { validate: (p) => (/^[a-z0-9]{20}$/.test(String(p.ref)) ? null : 'ref inválido'), run: async (p) => { log.push({ ...p }); return { ok: 1 }; } }));
+  it('valida o plano com valor de exemplo, exige dependsOn e resolve na execução', async () => {
+    const log: Record<string, unknown>[] = []; const tools = mkTools(log);
+    expect(validatePlan([{ id: 's1', tool: 'criar' }, { id: 's2', tool: 'usar', params: { ref: '{{s1.ref}}' }, dependsOn: ['s1'] }], tools)).toEqual([]);
+    expect(validatePlan([{ id: 's1', tool: 'criar' }, { id: 's2', tool: 'usar', params: { ref: '{{s1.ref}}' } }], tools).join()).toMatch(/dependsOn/);
+    const t = createTask('t', 'o', [{ id: 's1', tool: 'criar' }, { id: 's2', tool: 'usar', params: { ref: '{{s1.ref}}' }, dependsOn: ['s1'] }], tools);
+    await tick(t, deps(tools));
+    expect(t.state).toBe('done'); expect(log).toEqual([{ ref: REF }]); expect(t.steps[1]!.params.ref).toBe(REF);
+  });
+  it('resultado sem o campo ⇒ a etapa falha com explicação, sem executar', async () => {
+    const log: Record<string, unknown>[] = []; const tools = reg(mk('criar', { run: async () => ({ outro: 1 }) }), mk('usar', { run: async (p) => { log.push(p); return {}; } }));
+    const t = createTask('t', 'o', [{ id: 's1', tool: 'criar' }, { id: 's2', tool: 'usar', params: { ref: '{{s1.ref}}' }, dependsOn: ['s1'] }], tools);
+    await tick(t, deps(tools));
+    expect(t.steps[1]!.status).toBe('failed'); expect(t.steps[1]!.error).toMatch(/ler "ref"/); expect(log).toEqual([]);
+  });
+  it('a aprovação é presa ao valor já resolvido', async () => {
+    const tools = reg(mk('criar', { run: async () => ({ ref: REF }) }), mk('mut', { kind: 'branch.create', validate: () => null }));
+    const t = createTask('t', 'o', [{ id: 's1', tool: 'criar' }, { id: 's2', tool: 'mut', params: { ref: '{{s1.ref}}' }, dependsOn: ['s1'] }], tools);
+    await tick(t, deps(tools)); expect(t.steps[1]!.status).toBe('awaiting_approval'); expect(t.steps[1]!.params.ref).toBe(REF);
+  });
+});

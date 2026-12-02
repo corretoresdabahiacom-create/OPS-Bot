@@ -64,6 +64,13 @@ export class SupabaseManagement {
     const j = (await r.json()) as { id: string; name: string; status: string };
     return { ref: j.id, name: j.name, status: j.status };
   }
+  /** Chaves do projeto (só em memória; nunca em log/resposta). Aceita o formato novo (publishable/secret) e o legado (anon/service_role). */
+  async apiKeys(ref: string): Promise<{ url: string; publishable: string; secret: string | null }> {
+    const list = await this.get<{ name?: string; type?: string; api_key?: string }[]>(`/v1/projects/${encodeURIComponent(ref)}/api-keys?reveal=true`);
+    const pick = (...names: string[]) => list.find((k) => k.api_key && (names.includes(String(k.type)) || names.includes(String(k.name))))?.api_key ?? null;
+    const publishable = pick('publishable', 'anon'); if (!publishable) throw new Error('O projeto não tem chave pública (publishable/anon).');
+    return { url: `https://${ref}.supabase.co`, publishable, secret: pick('secret', 'service_role') };
+  }
   async query(ref: string, sql: string): Promise<Record<string, unknown>[]> {
     const r = await this.fetcher(`${SUPABASE_API}/v1/projects/${encodeURIComponent(ref)}/database/query`, {
       method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json', 'user-agent': 'uob-bot/1.0' }, body: JSON.stringify({ query: sql }),
