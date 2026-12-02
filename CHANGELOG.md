@@ -3,6 +3,7 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-02
+- Cloudflare no cadastro do app: campos conta Cloudflare e nome do Worker (cadastro, planilha, tabela e registro do bot); o chat do app só publica com o Worker do app; botão "Verificar permissões do token Cloudflare" (`GET /api/cloudflare/check`, só leituras). Rótulos que parecem token são recusados.
 - Painel: todo botão muda de cor ao clicar; botão Editar (nome e limite) nas contas Supabase; menu principal enxuto (Meus Apps, Tarefas, Aprovações, Dashboard) com o resto em "Avançado"; aviso global quando há etapas aguardando aprovação; na planilha do app, a pasta do PC é autorizada com 1 clique (a própria pasta ou a pasta-mãe) e o comando `.\lea.ps1 roots add` aparece pronto para copiar.
 - Contas Supabase: o mesmo token não cria conta repetida (atualiza a existente); mesmo nome com token novo troca o token; botão "Remover" em cada conta, "Limpar repetidas e revogadas" e "Apagar do histórico". Recusa remover conta com projeto vinculado.
 - Meus Apps vira a tela principal: cadastro completo do app (nome, conta GitHub, repositório, conta Supabase, pasta no PC, site, status) e uma planilha por app com botões que expandem/recolhem cada parte do registro e o chat logo abaixo. O chat do app só propõe ações no repositório, conta GitHub e pasta do app (PowerShell via Executor Local, só dentro da pasta cadastrada). Abas Chat e Conexões e o título "Central de Operações Autônomas" saíram; as Conexões ficam num botão em Meus Apps.

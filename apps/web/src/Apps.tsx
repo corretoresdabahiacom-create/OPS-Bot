@@ -4,7 +4,7 @@ import { Chat } from './Chat';
 import Wizard from './Wizard';
 
 type Status = 'planejado' | 'em_construcao' | 'no_ar' | 'com_problema' | 'arquivado';
-interface AppRow { id: string; name: string; repo?: string; githubAccount?: string; localFolder?: string; supabaseAccount?: string; supabaseRef?: string; siteUrl?: string; status: Status; notes?: string; updatedAt: number }
+interface AppRow { id: string; name: string; repo?: string; githubAccount?: string; localFolder?: string; cloudflareAccount?: string; workerName?: string; supabaseAccount?: string; supabaseRef?: string; siteUrl?: string; status: Status; notes?: string; updatedAt: number }
 type Draft = Partial<Omit<AppRow, 'id' | 'updatedAt'>> & { name: string };
 const STATUS: [Status, string, string][] = [['planejado', 'Planejado', 'text-slate-400'], ['em_construcao', 'Em construção', 'text-amber-300'], ['no_ar', 'No ar', 'text-acid'], ['com_problema', 'Com problema', 'text-red-400'], ['arquivado', 'Arquivado', 'text-slate-500']];
 const stLabel = (s: Status) => STATUS.find((x) => x[0] === s);
@@ -40,6 +40,19 @@ function PcAuth({ folder, devs, reload }: { folder: string; devs: Dev[]; reload:
     </div>);
 }
 
+/** Mostra o que o token do Cloudflare conectado consegue fazer (leituras; nada é alterado). */
+function CfCheck() {
+  const [r, setR] = useState<{ account: string; workers: boolean; kv: boolean; zones: boolean; note: string } | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const run = async () => { setBusy(true); setErr(''); try { setR(await api('/api/cloudflare/check')); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const mark = (ok: boolean) => <span className={ok ? 'text-acid' : 'text-red-400'}>{ok ? '✓' : '✕'}</span>;
+  return (
+    <div className="space-y-1 font-mono text-[11px]">
+      <button disabled={busy} onClick={() => void run()} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">Verificar permissões do token Cloudflare</button>
+      {err && <div className="text-red-400">✕ {err} (conecte o token em Meus Apps → Conexões)</div>}
+      {r && <div className="text-slate-300">{mark(r.workers)} publicar Workers · {mark(r.kv)} KV · {mark(r.zones)} domínios/DNS (leitura)<div className="text-slate-500">{r.note}</div>{(!r.workers || !r.kv) && <div className="text-amber-300">Falta permissão: crie o token com o modelo "Edit Cloudflare Workers" e reconecte.</div>}</div>}
+    </div>);
+}
+
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return <label className="block font-mono text-xs text-slate-400">{label}{children}{hint && <span className="block mt-1 text-[11px] text-slate-500">{hint}</span>}</label>;
 }
@@ -55,13 +68,15 @@ function AppForm({ value, onChange, lockName, roots }: { value: Draft; onChange:
       <Field label="Repositório (dono/nome)"><input className={`${inp} mt-1`} value={value.repo ?? ''} maxLength={120} onChange={(e) => set('repo', e.target.value)} placeholder="dono/nome-do-repo" /></Field>
       <Field label="Conta Supabase (rótulo ou e-mail)" hint="Só o rótulo. A senha nunca é guardada aqui."><input className={`${inp} mt-1`} value={value.supabaseAccount ?? ''} maxLength={80} onChange={(e) => set('supabaseAccount', e.target.value)} /></Field>
       <Field label="Pasta do projeto no computador" hint={covered === true ? '✓ Dentro de uma pasta autorizada do Executor Local (PowerShell).' : covered === false ? '✕ Ainda não autorizada: depois de salvar, abra a planilha do app (seção Pasta no computador) e autorize com 1 clique.' : 'Caminho completo, ex.: C:\\Projetos\\app. O bot só usa o PowerShell dentro dela.'}><input className={`${inp} mt-1`} value={value.localFolder ?? ''} maxLength={200} onChange={(e) => set('localFolder', e.target.value)} placeholder="C:\Projetos\meu-app" /></Field>
+      <Field label="Conta Cloudflare (rótulo ou e-mail)" hint="Só o rótulo. O token fica no cofre do bot."><input className={`${inp} mt-1`} value={value.cloudflareAccount ?? ''} maxLength={80} onChange={(e) => set('cloudflareAccount', e.target.value)} /></Field>
+      <Field label="Nome do Worker" hint="Minúsculas, números e hífen. Se vazio, o bot usa o nome do repositório."><input className={`${inp} mt-1`} value={value.workerName ?? ''} maxLength={41} onChange={(e) => set('workerName', e.target.value)} placeholder="meu-app" /></Field>
       <Field label="Endereço do site (https)"><input className={`${inp} mt-1`} value={value.siteUrl ?? ''} maxLength={200} onChange={(e) => set('siteUrl', e.target.value)} placeholder="https://..." /></Field>
       <Field label="Status"><select className={`${inp} mt-1`} value={value.status ?? 'planejado'} onChange={(e) => set('status', e.target.value)}>{STATUS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
       <Field label="Observações (sem senhas ou chaves)"><input className={`${inp} mt-1`} value={value.notes ?? ''} maxLength={200} onChange={(e) => set('notes', e.target.value)} /></Field>
     </div>);
 }
 
-const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Publicação']];
+const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação']];
 
 /** Planilha do app: cabeçalho com botões que expandem/recolhem cada parte do registro e, logo abaixo, o chat só deste app. */
 function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row: AppRow; devs: Dev[]; roots: string[] | null; reload: () => Promise<void>; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
@@ -105,7 +120,12 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
               </div></div>}
             {show('pc') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PASTA NO COMPUTADOR</h3>
               <AppFormPc draft={draft} setDraft={setDraft} roots={roots} devs={devs} reload={reload} saved={row.localFolder} /></div>}
-            {show('site') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PUBLICAÇÃO</h3>
+            {show('site') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">CLOUDFLARE E PUBLICAÇÃO</h3>
+              <div className="grid gap-3 md:grid-cols-2">
+                <Field label="Conta Cloudflare (rótulo ou e-mail)" hint="Só o rótulo. O token fica no cofre do bot."><input className={`${inp} mt-1`} value={draft.cloudflareAccount ?? ''} maxLength={80} onChange={(e) => setDraft({ ...draft, cloudflareAccount: e.target.value })} /></Field>
+                <Field label="Nome do Worker" hint="Minúsculas, números e hífen. O deploy deste app usa exatamente este nome."><input className={`${inp} mt-1`} value={draft.workerName ?? ''} maxLength={41} onChange={(e) => setDraft({ ...draft, workerName: e.target.value })} /></Field>
+              </div>
+              <CfCheck />
               <Field label="Endereço do site (https)"><input className={`${inp} mt-1`} value={draft.siteUrl ?? ''} maxLength={200} onChange={(e) => setDraft({ ...draft, siteUrl: e.target.value })} /></Field>
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
             <div className="flex flex-wrap gap-2 font-mono text-xs">
@@ -168,15 +188,15 @@ export function Apps() {
       {err && <div role="alert" className="font-mono text-xs text-red-400">{err}</div>}
       {!rows && !err && <div aria-busy="true" className="font-mono text-xs text-slate-400 animate-pulse">Carregando…</div>}
       {rows && <div className="overflow-x-auto rounded-xl border border-white/10">
-        <table className="w-full font-mono text-xs min-w-[860px]">
-          <thead className="bg-white/5 text-slate-400 text-left"><tr><th className="px-3 py-2 w-8">#</th>{['App', 'Conta GitHub', 'Repositório', 'Conta Supabase', 'Pasta no PC', 'Site', 'Status'].map((l) => <th key={l} className="px-3 py-2">{l}</th>)}</tr></thead>
+        <table className="w-full font-mono text-xs min-w-[980px]">
+          <thead className="bg-white/5 text-slate-400 text-left"><tr><th className="px-3 py-2 w-8">#</th>{['App', 'Conta GitHub', 'Repositório', 'Conta Supabase', 'Conta Cloudflare', 'Pasta no PC', 'Site', 'Status'].map((l) => <th key={l} className="px-3 py-2">{l}</th>)}</tr></thead>
           <tbody>{rows.map((r, i) => (
             <tr key={r.id} onClick={() => setSel(r.id)} className={`cursor-pointer border-t border-white/5 hover:bg-neon/5 ${sel === r.id ? 'bg-neon/10' : ''}`}>
-              <td className="px-3 py-2 text-slate-500">{i + 1}</td><td className="px-3 py-2 text-white">{r.name}</td><td className="px-3 py-2">{r.githubAccount ?? '—'}</td><td className="px-3 py-2">{r.repo ?? '—'}</td><td className="px-3 py-2">{r.supabaseAccount ?? '—'}</td><td className="px-3 py-2 max-w-[220px] truncate" title={r.localFolder}>{r.localFolder ?? '—'}</td>
+              <td className="px-3 py-2 text-slate-500">{i + 1}</td><td className="px-3 py-2 text-white">{r.name}</td><td className="px-3 py-2">{r.githubAccount ?? '—'}</td><td className="px-3 py-2">{r.repo ?? '—'}</td><td className="px-3 py-2">{r.supabaseAccount ?? '—'}</td><td className="px-3 py-2">{r.cloudflareAccount ?? '—'}</td><td className="px-3 py-2 max-w-[220px] truncate" title={r.localFolder}>{r.localFolder ?? '—'}</td>
               <td className="px-3 py-2">{r.siteUrl ? <a href={r.siteUrl} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()} className="text-plasma underline">abrir</a> : '—'}</td>
               <td className={`px-3 py-2 ${stLabel(r.status)?.[2]}`}>{stLabel(r.status)?.[1]}</td>
             </tr>))}
-            {!rows.length && <tr><td colSpan={8} className="px-3 py-6 text-slate-500">Nenhum app ainda. Clique em "+ Novo app".</td></tr>}
+            {!rows.length && <tr><td colSpan={9} className="px-3 py-6 text-slate-500">Nenhum app ainda. Clique em "+ Novo app".</td></tr>}
           </tbody>
         </table></div>}
       {cur && <AppSheet row={cur} devs={devs ?? []} roots={roots} reload={loadDevs} onSave={save} onRemove={() => void remove(cur.id)} onClose={() => setSel(null)} />}

@@ -503,6 +503,21 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect(d.purged).toBe(1); expect(((await (await w.get('/api/supabase/accounts')).json()) as unknown[]).length).toBe(0);
     expect((await handle(new Request('https://x/api/supabase/accounts/dedupe', { method: 'POST' }), w.env, w.f)).status).toBe(401);
   });
+  it('app: conta Cloudflare e nome do Worker são validados e o deploy do chat usa o Worker do app', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
+    for (const bad of [{ name: 'App', workerName: 'Maiuscula' }, { name: 'App', workerName: 'a' }, { name: 'App', cloudflareAccount: 'x' }, { name: 'App', cloudflareAccount: 'cfut_' + 'x'.repeat(40) }])
+      expect((await w.post('/api/apps', bad)).status).toBe(400);
+    expect((await w.post('/api/apps', { name: 'Vitrine', repo: 'dono/vitrine', cloudflareAccount: 'conta-cf', workerName: 'vitrine-site' })).status).toBe(201);
+    w.llm.push(JSON.stringify({ reply: 'ok', plan: null })); await w.post('/api/chat', { message: 'oi', appId: 'vitrine' });
+    const sent = w.prompts[w.prompts.length - 1]!; expect(sent).toContain('conta cloudflare=\\"conta-cf\\"'); expect(sent).toContain('worker=vitrine-site');
+    const dep = (name?: string) => JSON.stringify({ reply: 'Vou publicar.', plan: { title: 'deploy', steps: [{ id: 's1', tool: 'project.deploy', params: { repo: 'dono/vitrine', ...(name ? { name } : {}) } }] } });
+    w.llm.push(dep('outro-nome'), dep('outro-nome'));
+    const bad = (await (await w.post('/api/chat', { message: 'publique', appId: 'vitrine' })).json()) as { reply: string; task: unknown };
+    expect(bad.task).toBeNull(); expect(bad.reply).toContain('vitrine-site');
+    w.llm.push(dep('vitrine-site'));
+    expect(((await (await w.post('/api/chat', { message: 'publique', appId: 'vitrine' })).json()) as { task: unknown }).task).not.toBeNull();
+    expect((await handle(new Request('https://x/api/cloudflare/check'), w.env, w.f)).status).toBe(401);
+  });
   it('projeto novo com banco termina registrando o app (referência {{s2.ref}} validada)', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     const REF = 'abcdefghij0123456789';
