@@ -22,6 +22,7 @@ export default function Wizard() {
   const [accounts, setAccounts] = useState<SupabaseAccount[]>([]);
   const [conns, setConns] = useState<ProviderConnection[]>([]);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [edit, setEdit] = useState<{ id: string; label: string; limit: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sbForm, setSbForm] = useState({ label: '', token: '', projectLimit: 2 });
   const [accId, setAccId] = useState('');
@@ -102,7 +103,14 @@ export default function Wizard() {
           <label className="flex flex-col gap-1">Limite de projetos<input type="number" min={1} value={sbForm.projectLimit} onChange={(e) => setSbForm({ ...sbForm, projectLimit: Number(e.target.value) })} /></label>
           <button disabled={busy || !sbForm.label || !sbForm.token} onClick={() => run(async () => { await api('/api/supabase/accounts', 'POST', sbForm); setSbForm({ label: '', token: '', projectLimit: 2 }); await load(); }, 'Conta Supabase conectada.')} className="py-2.5 rounded-lg border border-plasma/40 text-plasma hover:bg-plasma/10 disabled:opacity-30">Validar e guardar</button>
         </div>
-        {active.map((a) => <div key={a.id} className="flex flex-wrap items-center gap-3 text-slate-300"><span>● {a.label} — {a.projectCount}/{a.projectLimit} projetos ativos</span>
+        {active.map((a) => edit?.id === a.id
+          ? <div key={a.id} className="flex flex-wrap items-end gap-2 text-slate-300">
+              <label className="flex flex-col gap-1">Nome<input value={edit.label} onChange={(e) => setEdit({ ...edit, label: e.target.value })} /></label>
+              <label className="flex flex-col gap-1">Limite<input type="number" min={1} className="w-20" value={edit.limit} onChange={(e) => setEdit({ ...edit, limit: Number(e.target.value) })} /></label>
+              <button disabled={busy || edit.label.trim().length < 2} onClick={() => void run(async () => { await api(`/api/supabase/accounts/${a.id}`, 'POST', { label: edit.label.trim(), projectLimit: edit.limit }); setEdit(null); await load(); }, 'Conta atualizada.')} className="px-3 py-1.5 rounded-lg border border-acid/50 text-acid text-[11px]">Salvar</button>
+              <button onClick={() => setEdit(null)} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-400 text-[11px]">Cancelar</button></div>
+          : <div key={a.id} className="flex flex-wrap items-center gap-3 text-slate-300"><span>● {a.label} — {a.projectCount}/{a.projectLimit} projetos ativos</span>
+          <button disabled={busy} onClick={() => setEdit({ id: a.id, label: a.label, limit: a.projectLimit })} className="px-2 py-0.5 rounded border border-neon/40 text-neon text-[11px] hover:bg-neon/10">Editar</button>
           <button disabled={busy} onClick={() => { if (confirm(`Remover a conta "${a.label}" da lista? O token dela será apagado do cofre. (Não apaga nada no Supabase.)`)) void run(async () => { await api(`/api/supabase/accounts/${a.id}?purge=1`, 'DELETE'); await load(); }, 'Conta removida.'); }} className="px-2 py-0.5 rounded border border-red-400/40 text-red-400 text-[11px] hover:bg-red-400/10">Remover</button></div>)}
         {active.length > 1 && <button disabled={busy} onClick={() => void run(async () => { const r = await api<{ merged: number; purged: number }>('/api/supabase/accounts/dedupe', 'POST'); await load(); setMsg({ ok: true, text: `Limpeza feita: ${r.merged} repetida(s) unida(s), ${r.purged} revogada(s) apagada(s).` }); })} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40 text-[11px]">Limpar repetidas e revogadas</button>}
       </Step>

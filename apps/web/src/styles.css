@@ -17,3 +17,10 @@ body { background: var(--color-void); color: #cfe3ff; font-family: var(--font-sa
 .sweep { position:relative; overflow:hidden } .sweep::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(34,228,255,.12),transparent);animation:sweep 3s linear infinite}
 input, select, textarea { background: rgba(5,7,13,.8); border: 1px solid rgba(34,228,255,.2); border-radius: .5rem; padding: .5rem .7rem; font-family: var(--font-mono); font-size: .8rem; color: #e2f3ff; outline: none; }
 input:focus, select:focus, textarea:focus { border-color: var(--color-neon); box-shadow: 0 0 0 3px rgba(34,228,255,.15); }
+
+/* Feedback de clique: todo botão muda de cor ao ser clicado (e fica "pressionado" por instantes) */
+button { transition: background-color .15s, color .15s, border-color .15s, transform .1s, filter .15s; cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+button:active:not(:disabled) { transform: scale(.96); filter: brightness(1.4); }
+button.clicked:not(:disabled) { background-color: rgba(74,222,128,.28) !important; border-color: rgba(74,222,128,.9) !important; color: #86efac !important; }
+button:focus-visible { outline: 2px solid var(--color-neon); outline-offset: 2px; }

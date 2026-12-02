@@ -12,6 +12,34 @@ const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCas
 const inside = (p: string, roots: string[]) => roots.some((r) => norm(p) === norm(r) || norm(p).startsWith(norm(r) + '/'));
 const inp = 'w-full bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-slate-200 font-mono text-xs focus:border-neon/50 outline-none';
 
+
+interface Dev { id: string; label: string; roots: string[]; online?: boolean; revoked?: boolean }
+const parentOf = (p: string) => { const n = p.replace(/[\\/]+$/, ''); const i = Math.max(n.lastIndexOf('\\'), n.lastIndexOf('/')); return i > 2 ? n.slice(0, i) : null; };
+
+/** Autoriza a pasta do app com 1 clique no painel e mostra o comando que falta rodar no PC (a autorização do PC continua sendo sua). */
+function PcAuth({ folder, devs, reload }: { folder: string; devs: Dev[]; reload: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null); const [done, setDone] = useState<string | null>(null);
+  const dev = devs.find((d) => d.online) ?? devs[0]; const parent = parentOf(folder);
+  if (!dev) return <div className="font-mono text-[11px] text-amber-300">Nenhum PC pareado ainda. Abra Avançado → Executor Local e pareie o PC (uma única vez, escolhendo uma pasta-mãe como C:\Projetos).</div>;
+  const add = async (path: string) => {
+    setBusy(true); setMsg(null);
+    try { await api(`/api/lea/devices/${dev.id}`, 'POST', { roots: [...new Set([...dev.roots, path])] }); await reload(); setDone(path); setMsg({ ok: true, t: `Autorizada no painel: ${path}` }); }
+    catch (e) { setMsg({ ok: false, t: `${(e as Error).message} (o limite é de 5 pastas por PC: autorize uma pasta-mãe).` }); }
+    setBusy(false);
+  };
+  const cmd = `.\\lea.ps1 roots add "${done ?? folder}"`;
+  return (
+    <div className="rounded-lg border border-amber-300/30 bg-amber-300/5 p-3 space-y-2 font-mono text-[11px]">
+      <div className="text-amber-300">Esta pasta ainda não está autorizada no PC "{dev.label}". São 2 passos rápidos:</div>
+      <div className="flex flex-wrap gap-2 items-center"><span className="text-slate-400">1) No painel:</span>
+        <button disabled={busy} onClick={() => void add(folder)} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">Autorizar esta pasta</button>
+        {parent && <button disabled={busy} onClick={() => void add(parent)} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon" title="Vale para todos os apps dentro dela: não precisa repetir nos próximos">Autorizar a pasta-mãe {parent}</button>}</div>
+      <div className="flex flex-wrap gap-2 items-center"><span className="text-slate-400">2) No PowerShell do PC:</span><code className="px-2 py-1 rounded bg-black/50 text-slate-200 break-all">{cmd}</code>
+        <button onClick={() => { void navigator.clipboard?.writeText(cmd); setMsg({ ok: true, t: 'Comando copiado. Cole no PowerShell e reinicie o LEA (.\\lea.ps1 run).' }); }} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-300">Copiar comando</button></div>
+      {msg && <div className={msg.ok ? 'text-acid' : 'text-red-400'}>{msg.ok ? '✓' : '✕'} {msg.t}</div>}
+    </div>);
+}
+
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return <label className="block font-mono text-xs text-slate-400">{label}{children}{hint && <span className="block mt-1 text-[11px] text-slate-500">{hint}</span>}</label>;
 }
@@ -26,7 +54,7 @@ function AppForm({ value, onChange, lockName, roots }: { value: Draft; onChange:
       <Field label="Conta GitHub (usuário)" hint="Só o nome de usuário, ex.: corretoresdabahiacom-create"><input className={`${inp} mt-1`} value={value.githubAccount ?? ''} maxLength={39} onChange={(e) => set('githubAccount', e.target.value)} /></Field>
       <Field label="Repositório (dono/nome)"><input className={`${inp} mt-1`} value={value.repo ?? ''} maxLength={120} onChange={(e) => set('repo', e.target.value)} placeholder="dono/nome-do-repo" /></Field>
       <Field label="Conta Supabase (rótulo ou e-mail)" hint="Só o rótulo. A senha nunca é guardada aqui."><input className={`${inp} mt-1`} value={value.supabaseAccount ?? ''} maxLength={80} onChange={(e) => set('supabaseAccount', e.target.value)} /></Field>
-      <Field label="Pasta do projeto no computador" hint={covered === true ? '✓ Dentro de uma pasta autorizada do Executor Local (PowerShell).' : covered === false ? '✕ Fora das pastas autorizadas do Executor Local: pareie de novo incluindo esta pasta (aba Executor Local).' : 'Caminho completo, ex.: C:\\Projetos\\app. O bot só usa o PowerShell dentro dela.'}><input className={`${inp} mt-1`} value={value.localFolder ?? ''} maxLength={200} onChange={(e) => set('localFolder', e.target.value)} placeholder="C:\Projetos\meu-app" /></Field>
+      <Field label="Pasta do projeto no computador" hint={covered === true ? '✓ Dentro de uma pasta autorizada do Executor Local (PowerShell).' : covered === false ? '✕ Ainda não autorizada: depois de salvar, abra a planilha do app (seção Pasta no computador) e autorize com 1 clique.' : 'Caminho completo, ex.: C:\\Projetos\\app. O bot só usa o PowerShell dentro dela.'}><input className={`${inp} mt-1`} value={value.localFolder ?? ''} maxLength={200} onChange={(e) => set('localFolder', e.target.value)} placeholder="C:\Projetos\meu-app" /></Field>
       <Field label="Endereço do site (https)"><input className={`${inp} mt-1`} value={value.siteUrl ?? ''} maxLength={200} onChange={(e) => set('siteUrl', e.target.value)} placeholder="https://..." /></Field>
       <Field label="Status"><select className={`${inp} mt-1`} value={value.status ?? 'planejado'} onChange={(e) => set('status', e.target.value)}>{STATUS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
       <Field label="Observações (sem senhas ou chaves)"><input className={`${inp} mt-1`} value={value.notes ?? ''} maxLength={200} onChange={(e) => set('notes', e.target.value)} /></Field>
@@ -36,7 +64,7 @@ function AppForm({ value, onChange, lockName, roots }: { value: Draft; onChange:
 const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Publicação']];
 
 /** Planilha do app: cabeçalho com botões que expandem/recolhem cada parte do registro e, logo abaixo, o chat só deste app. */
-function AppSheet({ row, roots, onSave, onRemove, onClose }: { row: AppRow; roots: string[] | null; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
+function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row: AppRow; devs: Dev[]; roots: string[] | null; reload: () => Promise<void>; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
   const [open, setOpen] = useState<Set<string>>(new Set(['registro']));
   const [draft, setDraft] = useState<Draft>(row); const [busy, setBusy] = useState(false);
   useEffect(() => { setDraft(row); }, [row]);
@@ -76,7 +104,7 @@ function AppSheet({ row, roots, onSave, onRemove, onClose }: { row: AppRow; root
                 <Field label="Projeto Supabase (ref)" hint="Preenchido pelo bot ao criar o banco."><input className={`${inp} mt-1`} value={draft.supabaseRef ?? ''} maxLength={20} onChange={(e) => setDraft({ ...draft, supabaseRef: e.target.value })} /></Field>
               </div></div>}
             {show('pc') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PASTA NO COMPUTADOR</h3>
-              <AppFormPc draft={draft} setDraft={setDraft} roots={roots} /></div>}
+              <AppFormPc draft={draft} setDraft={setDraft} roots={roots} devs={devs} reload={reload} saved={row.localFolder} /></div>}
             {show('site') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PUBLICAÇÃO</h3>
               <Field label="Endereço do site (https)"><input className={`${inp} mt-1`} value={draft.siteUrl ?? ''} maxLength={200} onChange={(e) => setDraft({ ...draft, siteUrl: e.target.value })} /></Field>
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
@@ -94,25 +122,27 @@ function AppSheet({ row, roots, onSave, onRemove, onClose }: { row: AppRow; root
     </section>);
 }
 
-function AppFormPc({ draft, setDraft, roots }: { draft: Draft; setDraft: (d: Draft) => void; roots: string[] | null }) {
+function AppFormPc({ draft, setDraft, roots, devs, reload, saved }: { draft: Draft; setDraft: (d: Draft) => void; roots: string[] | null; devs: Dev[]; reload: () => Promise<void>; saved?: string }) {
   const covered = draft.localFolder && roots ? inside(draft.localFolder, roots) : null;
   return (
     <div className="space-y-2">
       <Field label="Pasta do projeto no computador" hint="Caminho completo, ex.: C:\Projetos\app. O bot usa o PowerShell (Executor Local) só dentro dela.">
         <input className={`${inp} mt-1`} value={draft.localFolder ?? ''} maxLength={200} onChange={(e) => setDraft({ ...draft, localFolder: e.target.value })} placeholder="C:\Projetos\meu-app" /></Field>
       {covered === true && <div className="font-mono text-[11px] text-acid">✓ Dentro de uma pasta autorizada do Executor Local.</div>}
-      {covered === false && <div className="font-mono text-[11px] text-amber-300">✕ Fora das pastas autorizadas do Executor Local. Na aba "Executor Local", pareie o PC incluindo esta pasta; senão o bot não consegue usar o PowerShell nela.</div>}
-      {roots && !roots.length && <div className="font-mono text-[11px] text-amber-300">Nenhum PC pareado ainda: aba "Executor Local".</div>}
+      {covered === false && draft.localFolder === saved && <PcAuth folder={draft.localFolder!} devs={devs} reload={reload} />}
+      {covered === false && draft.localFolder !== saved && <div className="font-mono text-[11px] text-slate-500">Salve o registro para poder autorizar esta pasta.</div>}
     </div>);
 }
 
 /** Meus Apps: planilha de todos os apps (dados públicos) + a planilha de cada app com chat. Nunca guarda senhas ou chaves. */
 export function Apps() {
   const [rows, setRows] = useState<AppRow[] | null>(null); const [sel, setSel] = useState<string | null>(null);
-  const [err, setErr] = useState(''); const [roots, setRoots] = useState<string[] | null>(null);
+  const [err, setErr] = useState(''); const [devs, setDevs] = useState<Dev[] | null>(null);
   const [novo, setNovo] = useState<Draft | null>(null); const [busy, setBusy] = useState(false); const [conn, setConn] = useState(false);
   const load = useCallback(async () => { try { setRows(await api<AppRow[]>('/api/apps')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
-  useEffect(() => { void load(); api<{ devices: { roots: string[]; revoked?: boolean }[] }>('/api/lea/devices').then((d) => setRoots(d.devices.filter((x) => !x.revoked).flatMap((x) => x.roots))).catch(() => setRoots(null)); }, [load]);
+  const loadDevs = useCallback(async () => { try { setDevs((await api<{ devices: Dev[] }>('/api/lea/devices')).devices.filter((x) => !x.revoked)); } catch { setDevs(null); } }, []);
+  useEffect(() => { void load(); void loadDevs(); }, [load, loadDevs]);
+  const roots = devs ? devs.flatMap((x) => x.roots) : null;
   const save = async (d: Draft) => { setErr(''); try { await api('/api/apps', 'POST', d); await load(); } catch (e) { setErr((e as Error).message); throw e; } };
   const remove = async (id: string) => { if (!confirm('Remover este app do registro? (não apaga repositório, banco, site nem arquivos)')) return; try { await api(`/api/apps/${id}`, 'DELETE'); setSel(null); await load(); } catch (e) { setErr((e as Error).message); } };
   const download = async () => { try { const u = await apiImage('/api/apps/export'); const a = document.createElement('a'); a.href = u; a.download = 'registro-de-apps.csv'; a.click(); } catch (e) { setErr((e as Error).message); } };
@@ -149,7 +179,7 @@ export function Apps() {
             {!rows.length && <tr><td colSpan={8} className="px-3 py-6 text-slate-500">Nenhum app ainda. Clique em "+ Novo app".</td></tr>}
           </tbody>
         </table></div>}
-      {cur && <AppSheet row={cur} roots={roots} onSave={save} onRemove={() => void remove(cur.id)} onClose={() => setSel(null)} />}
+      {cur && <AppSheet row={cur} devs={devs ?? []} roots={roots} reload={loadDevs} onSave={save} onRemove={() => void remove(cur.id)} onClose={() => setSel(null)} />}
     </div>
   );
 }

@@ -14,10 +14,11 @@ const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
   ['9', 'Navegador autônomo', 'partial'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
 ];
 type Tab = 'dash' | 'apps' | 'tasks' | 'approvals' | 'supabase' | 'lea' | 'audit' | 'sovereign' | 'settings';
-const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['supabase', 'Contas Supabase', '⬡'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
+const NAV: [Tab, string, string][] = [['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['dash', 'Dashboard', '◈'], ['supabase', 'Contas Supabase', '⬡'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
+const ADVANCED: Tab[] = ['supabase', 'lea', 'audit', 'sovereign', 'settings'];
 
 export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => void }) {
-  const [tab, setTab] = useState<Tab>('apps');
+  const [tab, setTab] = useState<Tab>('apps'); const [adv, setAdv] = useState(false);
   const { d } = useOverview(45000);
   const state = d?.state ?? 'ACTIVE';
   const waiting = d?.approvals.length ?? 0;
@@ -26,10 +27,11 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
     <div className="min-h-screen grid-bg scan flex">
       <aside className="w-64 shrink-0 border-r border-neon/10 bg-void/80 backdrop-blur p-5 hidden md:flex flex-col gap-1" aria-label="Navegação">
         <div className="mb-8"><div className="font-display text-xl font-black tracking-widest text-neon glow">UNIVERSAL</div><div className="font-display text-xs tracking-[.5em] text-plasma">OPS · BOT</div></div>
-        {NAV.map(([id, label, icon]) => (
+        {NAV.filter(([id]) => !ADVANCED.includes(id) || adv || tab === id).map(([id, label, icon]) => (
           <button key={id} onClick={() => setTab(id)} aria-current={tab === id} className={`text-left px-3 py-2.5 rounded-lg font-mono text-sm flex items-center gap-3 transition ${tab === id ? 'bg-neon/10 text-neon border border-neon/30 shadow-[0_0_20px_-5px_#22e4ff]' : 'text-slate-400 hover:text-neon hover:bg-white/5 border border-transparent'}`}>
             <span className="w-5 text-center" aria-hidden>{icon}</span>{label}{badge(id)}
           </button>))}
+        <button onClick={() => setAdv(!adv)} aria-expanded={adv} className="text-left px-3 py-2 rounded-lg font-mono text-[11px] text-slate-500 hover:text-neon">{adv || ADVANCED.includes(tab) ? '▾' : '▸'} Avançado</button>
         <div className="mt-auto glass rounded-xl p-3 font-mono text-xs">
           <div className="text-slate-500">SISTEMA</div>
           <div className={`flex items-center gap-2 mt-1 ${STATE_COLOR[state]}`}><span className="w-2 h-2 rounded-full bg-current pulse" />{state}</div>
@@ -41,6 +43,7 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
           {NAV.map(([id, label, icon]) => <button key={id} onClick={() => setTab(id)} className={`shrink-0 px-3 py-2 rounded-lg font-mono text-xs border ${tab === id ? 'bg-neon/10 text-neon border-neon/40' : 'text-slate-400 border-white/10'}`}>{icon} {label}{id === 'approvals' && waiting > 0 ? ` (${waiting})` : ''}</button>)}
           <button onClick={onSignOut} className="shrink-0 px-3 py-2 rounded-lg font-mono text-xs text-slate-500 border border-white/10">Sair</button>
         </nav>
+        {waiting > 0 && tab !== 'approvals' && <button onClick={() => setTab('approvals')} className="mb-5 w-full text-left rounded-xl border border-warn/50 bg-warn/10 p-3 font-mono text-xs text-warn">✓ {waiting} {waiting === 1 ? 'etapa aguarda' : 'etapas aguardam'} a sua aprovação — clique para revisar</button>}
         {state !== 'ACTIVE' && <div role="alert" className="mb-5 rounded-xl border border-alert/50 bg-alert/10 p-3 font-mono text-xs text-alert">Sistema {state}: o bot não aceita tarefas nem usa credenciais. Reative em Controle Soberano.</div>}
         <header className="mb-6"><h1 className="font-mono text-xs text-plasma tracking-widest">// {NAV.find((n) => n[0] === tab)![1].toUpperCase()}</h1></header>
         {tab === 'dash' && <Dashboard phases={PHASES} />}
