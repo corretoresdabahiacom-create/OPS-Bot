@@ -21,6 +21,7 @@ SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Lj_Q82LnfmwH23xpisU3Kw_gX9WWP-n"
 # (provisionamento automático) e, localmente, o wrangler simula.
 [[kv_namespaces]]
 binding = "VAULT"
+id = "90c1a48945c241979129c56bcc1dfac8"   # uob-vault (id não é segredo)
 
 # Secrets (nunca no repositório): VAULT_KEY (gerado e guardado no Cloudflare no 1º deploy).
 
