@@ -91,3 +91,8 @@ export interface ProviderConnection {
   status: 'active' | 'invalid' | 'revoked'; details: string[]; warnings: string[]; lastCheckedAt: number; repo?: string;
 }
 export interface MigrationStatus { name: string; state: 'applied' | 'adopted' | 'pending' | 'diverged' }
+
+/** Registro de app: SOMENTE dados públicos. Nunca senhas, chaves ou tokens. */
+export type AppStatus = 'planejado' | 'em_construcao' | 'no_ar' | 'com_problema' | 'arquivado';
+export interface AppRecord { id: string; name: string; repo?: string; supabaseAccount?: string; supabaseRef?: string; siteUrl?: string; status: AppStatus; notes?: string; createdAt: number; updatedAt: number }
+export const APP_STATUS: AppStatus[] = ['planejado', 'em_construcao', 'no_ar', 'com_problema', 'arquivado'];

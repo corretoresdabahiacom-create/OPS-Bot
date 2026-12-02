@@ -59,7 +59,7 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
 interface Msg { role: 'user' | 'assistant'; content: string; task?: TaskView }
 const SUGGEST = ['Quais projetos Supabase eu tenho e quantas vagas sobram?', 'Mostre o estado das migrations do meu projeto Supabase', 'Me dê o endereço do projeto na Cloudflare', 'Publique a versão atual do bot', 'Abra https://example.com e me diga o título da página'];
 
-export function Chat() {
+export function Chat({ appId }: { appId?: string } = {}) {
   const [conns, setConns] = useState<ProviderConnection[] | null>(null);
   const [key, setKey] = useState(''); const [msgs, setMsgs] = useState<Msg[]>([]); const [text, setText] = useState('');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const end = useRef<HTMLDivElement>(null);
@@ -74,7 +74,7 @@ export function Chat() {
     if (!m.trim() || busy) return; setBusy(true); setErr(''); setText(''); const attachments = files; setFiles([]);
     const history = msgs.map(({ role, content }) => ({ role, content }));
     setMsgs((x) => [...x, { role: 'user', content: attachments.length ? `${m}\n📎 ${attachments.map((a) => a.name).join(', ')}` : m }]);
-    try { const r = await api<{ reply: string; task: TaskView | null }>('/api/chat', 'POST', { message: m, history, attachments }); setMsgs((x) => [...x, { role: 'assistant', content: r.reply, ...(r.task ? { task: r.task } : {}) }]); }
+    try { const r = await api<{ reply: string; task: TaskView | null }>('/api/chat', 'POST', { message: m, history, attachments, ...(appId ? { appId } : {}) }); setMsgs((x) => [...x, { role: 'assistant', content: r.reply, ...(r.task ? { task: r.task } : {}) }]); }
     catch (e) { setErr((e as Error).message); }
     setBusy(false);
   };
@@ -90,8 +90,8 @@ export function Chat() {
     </section>);
 
   return (
-    <div className="flex flex-col gap-4 max-w-3xl">
-      {!msgs.length && <div className="glass rounded-2xl p-5 space-y-3 font-mono text-xs"><p className="text-slate-400">Diga o que quer em português. Leituras o bot faz sozinho; qualquer alteração aparece aqui com o botão <span className="text-acid">Aprovar</span>.</p>
+    <div className={`flex flex-col gap-4 ${appId ? '' : 'max-w-3xl'}`}>
+      {!msgs.length && !appId && <div className="glass rounded-2xl p-5 space-y-3 font-mono text-xs"><p className="text-slate-400">Diga o que quer em português. Leituras o bot faz sozinho; qualquer alteração aparece aqui com o botão <span className="text-acid">Aprovar</span>.</p>
         <div className="flex flex-wrap gap-2">{SUGGEST.map((s) => <button key={s} onClick={() => send(s)} className="px-3 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40 hover:text-neon text-left">{s}</button>)}</div></div>}
       {msgs.map((m, i) => (
         <div key={i} className={`space-y-2 ${m.role === 'user' ? 'self-end max-w-[85%]' : ''}`}>
@@ -104,7 +104,7 @@ export function Chat() {
       <div ref={end} />
       <form onSubmit={(e) => { e.preventDefault(); send(text); }} className="sticky bottom-0 flex gap-2 bg-void/80 backdrop-blur py-2">
         <label className="grid place-items-center px-3 rounded-xl border border-white/10 text-slate-400 cursor-pointer hover:border-neon/40" title="Anexar arquivo de texto (até 40 KB)"><span aria-hidden>📎</span><span className="sr-only">Anexar arquivo</span><input type="file" multiple className="hidden" onChange={(e) => void pick(e.target.files)} /></label>
-        <input aria-label="Mensagem" value={text} onChange={(e) => setText(e.target.value)} placeholder="Ex.: crie uma branch feat/login no repositório e abra um PR" className="flex-1 bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm focus:border-neon/50 outline-none" />
+        <input aria-label="Mensagem" value={text} onChange={(e) => setText(e.target.value)} placeholder={appId ? 'Fale só deste app: publicar, ajustar o banco, ver o status…' : 'Ex.: crie uma branch feat/login no repositório e abra um PR'} className="flex-1 bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm focus:border-neon/50 outline-none" />
         <button disabled={busy || !text.trim()} className="px-5 rounded-xl bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Enviar</button>
       </form>
     </div>

@@ -3,6 +3,7 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-02
+- Registro de Apps (aba "Meus Apps"): grade tipo planilha só com dados públicos (nome, repositório, conta/ref Supabase, site, status); ferramenta `app.registry.upsert` (agente `registry`), exportação CSV para Excel, e Central do app com chat que enxerga só o registro daquele app e só propõe ações no repositório/projeto dele. Segredos são recusados na gravação. Projeto novo termina registrando o app.
 - Site com banco: `supabase.project.create` (conta e nome informados pelo dono), `supabase.schema.apply` (SQL com RLS obrigatório), `project.secrets.sync` (chaves para secrets do GitHub/Worker). Motor ganha referências entre etapas (`{{s2.ref}}`).
 - Projeto do zero até o ar: `project.deploy` publica site estático (public/) na Cloudflare via GitHub Actions; `project.scaffold` pode gravar em `main` só em repositório novo (<1 h, só commit inicial).
 - Corrige "Illegal invocation" nas ferramentas do GitHub/Cloudflare no Worker (fetch nativo chamado como método): todos os fetch são embrulhados.

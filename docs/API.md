@@ -29,3 +29,8 @@ Base: `https://ops-bot.corretoresdabahia-com.workers.dev`. JSON. Erros: `{ "erro
 | Push | `GET /api/push/key`, `POST/DELETE /api/push/subscribe` |
 
 Lista autoritativa: `apps/api/src/index.ts`. Cobertura de teste: `packages/engine/test/api-tasks.test.ts`.
+
+## Registro de apps (somente proprietário, MFA)
+- `GET /api/apps` lista; `POST /api/apps` grava/atualiza (name, repo?, supabaseAccount?, supabaseRef?, siteUrl?, status?, notes?); `DELETE /api/apps/:id` remove só do registro; `GET /api/apps/export` baixa CSV (separador `;`, abre no Excel).
+- Valores com cara de segredo (chaves, tokens, "senha: ...") são recusados com 400.
+- `POST /api/chat` aceita `appId`: o contexto passa a ser só o registro desse app e planos que mirem outro repositório/projeto são recusados.

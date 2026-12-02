@@ -439,6 +439,44 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect(w.provCalls).toEqual(['generativelanguage.googleapis.com', 'api.groq.com']);
     expect(r.reply).not.toContain('Não criei nenhuma tarefa'); expect(r.task?.state).toBe('awaiting_approval'); expect(r.reply).toContain('groq');
   });
+  it('registro de apps: só dados públicos; chat do app enxerga só o registro dele e não sai do escopo', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
+    // segredos e formatos ruins são recusados
+    for (const bad of [{ name: 'App', notes: 'senha: abc123' }, { name: 'App', notes: 'ghp_' + 'x'.repeat(36) }, { name: 'A' }, { name: 'App', repo: 'sem-barra' }, { name: 'App', siteUrl: 'http://x.com' }, { name: 'App', status: 'xx' }, { name: 'App', supabaseRef: 'curto' }])
+      expect((await w.post('/api/apps', bad)).status).toBe(400);
+    expect((await w.post('/api/apps', { name: 'Cadastro Clientes', repo: 'dono/clientes', supabaseAccount: 'conta-a', supabaseRef: 'abcdefghij0123456789', status: 'no_ar' })).status).toBe(201);
+    expect((await w.post('/api/apps', { name: 'Outro App', repo: 'dono/outro' })).status).toBe(201);
+    const list = (await (await w.get('/api/apps')).json()) as { id: string; supabaseRef?: string }[]; expect(list.map((a) => a.id).sort()).toEqual(['cadastro-clientes', 'outro-app']);
+    const csv = await (await w.get('/api/apps/export')).text(); expect(csv).toContain('Cadastro Clientes'); expect(csv.split('\r\n')).toHaveLength(3);
+    for (const [path, method] of [['/api/apps', 'GET'], ['/api/apps', 'POST'], ['/api/apps/export', 'GET'], ['/api/apps/outro-app', 'DELETE']] as const)
+      expect((await handle(new Request(`https://x${path}`, { method, body: method === 'POST' ? '{"name":"Hack"}' : undefined }), w.env, w.f)).status).toBe(401);
+    expect(((await (await w.get('/api/apps')).json()) as unknown[]).length).toBe(2);
+    // chat do app: contexto só com o registro dele
+    w.llm.push(JSON.stringify({ reply: 'ok', plan: null }));
+    await w.post('/api/chat', { message: 'como está o app?', appId: 'cadastro-clientes' });
+    const sent = w.prompts[w.prompts.length - 1]!; expect(sent).toContain('dono/clientes'); expect(sent).not.toContain('dono/outro'); expect(sent).toContain('ESCOPO');
+    expect((await w.post('/api/chat', { message: 'oi', appId: 'nao-existe' })).status).toBe(404);
+    // plano que mira outro repositório é recusado
+    const other = JSON.stringify({ reply: 'Vou criar a branch.', plan: { title: 'b', steps: [{ id: 's1', tool: 'github.branch.create', params: { repo: 'dono/outro', branch: 'feat/x' } }] } });
+    w.llm.push(other, other);
+    const r = (await (await w.post('/api/chat', { message: 'crie branch', appId: 'cadastro-clientes' })).json()) as { reply: string; task: unknown };
+    expect(r.task).toBeNull(); expect(r.reply).toContain('não é o do app');
+    // plano dentro do escopo, com registro do próprio app
+    w.llm.push(JSON.stringify({ reply: 'Vou registrar.', plan: { title: 'reg', steps: [{ id: 's1', tool: 'app.registry.upsert', params: { name: 'Cadastro Clientes', status: 'no_ar', siteUrl: 'https://clientes.exemplo.workers.dev' } }] } }));
+    const ok = (await (await w.post('/api/chat', { message: 'registre', appId: 'cadastro-clientes' })).json()) as { task: { id: string } | null };
+    expect(ok.task).not.toBeNull();
+    expect(((await (await handle(new Request('https://x/api/apps/outro-app', { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }), w.env, w.f)).json()) as { ok: boolean }).ok).toBe(true);
+  });
+  it('projeto novo com banco termina registrando o app (referência {{s2.ref}} validada)', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
+    const REF = 'abcdefghij0123456789';
+    w.llm.push(JSON.stringify({ reply: 'Plano.', plan: { title: 'Novo', steps: [
+      { id: 's1', tool: 'github.repo.create', params: { repo: 'dono/clientes' } },
+      { id: 's2', tool: 'supabase.project.create', params: { account: 'conta-a', name: 'clientes' } },
+      { id: 's3', tool: 'app.registry.upsert', params: { name: 'clientes', repo: 'dono/clientes', supabaseAccount: 'conta-a', supabaseRef: '{{s2.ref}}', status: 'em_construcao' }, dependsOn: ['s1', 's2'] }] } }));
+    const r = (await (await w.post('/api/chat', { message: 'crie' })).json()) as { task: { steps: { id: string }[] } | null; reply: string };
+    expect(r.task?.steps.map((x) => x.id)).toEqual(['s1', 's2', 's3']); void REF;
+  });
   it('chat: IA que afirma "criado com sucesso" sem plano recebe aviso de que nada foi feito', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     w.llm.push(JSON.stringify({ reply: 'Projeto criado com sucesso!', plan: null }));

@@ -9,6 +9,7 @@ export const AGENTS: AgentDef[] = [
   { id: 'github', label: 'GitHub', role: 'Configura integrações do repositório (runner, navegador).', tools: ['github.runner.install'], maxMutating: 2 },
   { id: 'database', label: 'Database', role: 'Aplica migrations versionadas.', tools: ['supabase.project.create', 'supabase.schema.apply', 'supabase.migrations.apply'], maxMutating: 3 },
   { id: 'cloud', label: 'Cloud', role: 'Publica na Cloudflare e ajusta DNS (com aprovação).', tools: ['github.deploy', 'project.secrets.sync', 'project.deploy', 'cloudflare.dns.upsert'], maxMutating: 2 },
+  { id: 'registry', label: 'Registro', role: 'Anota o app no Registro de Apps (só dados públicos, nunca segredos).', tools: ['app.registry.upsert'], maxMutating: 1 },
   { id: 'qa', label: 'QA', role: 'Roda testes, build e leitura de páginas em ambiente isolado.', tools: ['runner.run', 'browser.read'], maxMutating: 6 },
   { id: 'browser', label: 'Browser', role: 'Age em páginas (cliques e formulários) em domínios autorizados.', tools: ['browser.act'], maxMutating: 3 },
   { id: 'local', label: 'Local Execution', role: 'Pede ao executor local (PowerShell) comandos da allowlist.', tools: [], providers: ['local'], maxMutating: 4 },
