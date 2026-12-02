@@ -36,7 +36,7 @@ describe('geração de projetos: validação', () => {
   it('a ferramenta recusa main, o repositório do próprio bot e conteúdo ruim', () => {
     const { tools } = mk(() => undefined); const t = tools['project.scaffold']!;
     expect(t.validate({ repo: 'eu/novo', branch: 'inicial', files })).toBeNull();
-    expect(t.validate({ repo: 'eu/novo', branch: 'main', files })).toMatch(/main/);
+    expect(t.validate({ repo: 'eu/novo', branch: 'main', files })).toBeNull(); // a guarda de main é feita na execução (só repositório novo)
     expect(t.validate({ repo: 'dono/app', branch: 'inicial', files })).toMatch(/próprio bot/);
     expect(t.validate({ repo: 'eu/novo', branch: 'inicial', files: [{ path: '.env', content: 'x' }] })).toMatch(/não permitido/);
   });
@@ -141,5 +141,73 @@ describe('Workers: fetch nativo não pode ser chamado como método ("Illegal inv
     await expect(ports.fetcher('https://api.github.com/user')).resolves.toBeInstanceOf(Response);
     const holder = { f: ports.fetcher }; // o mesmo padrão de this.f(...) usado nos conectores
     await expect(holder.f('https://x')).resolves.toBeInstanceOf(Response);
+  });
+});
+
+describe('scaffold em main: só repositório recém-criado e sem alterações', () => {
+  const base = (created: string, commits: number) => mk((c) => {
+    if (c.url.endsWith('/repos/eu/novo')) return { body: { default_branch: 'main', created_at: created } };
+    if (c.url.includes('/commits?per_page=3')) return { body: Array.from({ length: commits }, () => ({})) };
+    if (c.url.endsWith('/git/ref/heads/main')) return { body: { object: { sha: 'h1' } } };
+    if (c.url.endsWith('/git/commits/h1')) return { body: { tree: { sha: 't0' } } };
+    if (c.url.endsWith('/git/trees') && c.method === 'POST') return { status: 201, body: { sha: 't1' } };
+    if (c.url.endsWith('/git/commits') && c.method === 'POST') return { status: 201, body: { sha: 'c1' } };
+    if (c.url.endsWith('/git/refs') && c.method === 'POST') return { status: 422, body: {} };
+    if (c.url.endsWith('/git/refs/heads/main') && c.method === 'PATCH') return { body: {} };
+  });
+  const p = { repo: 'eu/novo', branch: 'main', files };
+  it('repositório novo (agora, 1 commit): grava em main', async () => {
+    const { tools, calls } = base(new Date().toISOString(), 1);
+    expect(await tools['project.scaffold']!.run(p, {} as never)).toMatchObject({ commit: 'c1' });
+    expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/git/refs/heads/main'))).toBe(true);
+  });
+  it('repositório antigo ou com histórico: recusa', async () => {
+    await expect(base('2020-01-01T00:00:00Z', 1).tools['project.scaffold']!.run(p, {} as never)).rejects.toThrow(/menos de 1 hora/);
+    await expect(base(new Date().toISOString(), 3).tools['project.scaffold']!.run(p, {} as never)).rejects.toThrow(/menos de 1 hora/);
+  });
+});
+
+describe('project.deploy (site estático na Cloudflare)', () => {
+  const PUT: Call[] = [];
+  const world = (opts: { index?: boolean; me?: string; runs?: unknown[] } = {}) => {
+    PUT.length = 0;
+    return mk((c) => {
+      if (c.url.endsWith('/user')) return { body: { login: opts.me ?? 'eu' } };
+      if (c.url.endsWith('/repos/eu/site')) return { body: { default_branch: 'main' } };
+      if (c.url.includes('/contents/public/index.html')) return opts.index === false ? undefined : { body: { sha: 's', content: btoa('<html>') } };
+      if (c.url.includes('/contents/wrangler.toml') || c.url.includes('/contents/.github/workflows/deploy.yml')) { if (c.method === 'PUT') { PUT.push(c); return { status: 201, body: { commit: { sha: 'k' } } }; } return undefined; }
+      if (c.url.endsWith('/actions/secrets/public-key')) return { body: { key: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), key_id: 'k1' } };
+      if (c.url.includes('/actions/secrets/') && c.method === 'PUT') { PUT.push(c); return { status: 201, body: {} }; }
+      if (c.url.includes('/actions/workflows/deploy.yml/runs')) return { body: { workflow_runs: opts.runs ?? [] } };
+      if (c.url.includes('/workers/subdomain')) return { body: { success: true, result: { subdomain: 'conta' } } };
+    });
+  };
+  const p = { repo: 'eu/site' };
+  it('valida e nomeia o Worker pelo repositório', () => {
+    const { tools } = world(); const t = tools['project.deploy']!;
+    expect(t.validate(p)).toBeNull(); expect(t.validate({ repo: 'dono/app' })).toMatch(/próprio bot/); expect(t.validate({ repo: 'eu/site', name: 'Ruim_Nome' })).toMatch(/name inválido/);
+    expect(t.resource(p)).toContain('Worker site');
+  });
+  it('grava os 2 secrets (cifrados) e os 2 arquivos fixos; nenhum token vaza em arquivo', async () => {
+    const { tools } = world(); const r = await tools['project.deploy']!.run(p, {} as never);
+    expect(r).toMatchObject({ worker: 'site', branch: 'main' });
+    const secrets = PUT.filter((c) => c.url.includes('/actions/secrets/')); expect(secrets.map((c) => c.url.split('/').pop()).sort()).toEqual(['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN']);
+    for (const c of secrets) { expect(c.body.encrypted_value).toBeTruthy(); expect(JSON.stringify(c.body)).not.toContain('cft'); }
+    const files = PUT.filter((c) => c.url.includes('/contents/')).map((c) => atob(c.body.content));
+    expect(files.join('\n')).toContain('name = "site"'); expect(files.join('\n')).toContain('secrets.CLOUDFLARE_API_TOKEN'); expect(files.join('\n')).not.toContain('cft');
+  });
+  it('recusa: sem public/index.html e repositório de outra conta', async () => {
+    await expect(world({ index: false }).tools['project.deploy']!.run(p, {} as never)).rejects.toThrow(/public\/index\.html/);
+    await expect(world({ me: 'outro' }).tools['project.deploy']!.run(p, {} as never)).rejects.toThrow(/conta conectada/);
+    expect(PUT.filter((c) => c.url.includes('/actions/secrets/') || c.url.includes('/contents/')).length).toBe(0); // nada foi gravado
+  });
+  it('check: sem execução ⇒ aguarda; em andamento ⇒ aguarda; falha ⇒ erro com link; sucesso ⇒ URL do site', async () => {
+    const st = { key: 'k', attempt: 1, startedAt: Date.now() };
+    expect((await world().tools['project.deploy']!.check!(p, st)).state).toBe('pending');
+    const run = (status: string, conclusion: string | null) => [{ status, conclusion, created_at: new Date().toISOString(), html_url: 'https://github.com/eu/site/actions/runs/1' }];
+    expect((await world({ runs: run('in_progress', null) }).tools['project.deploy']!.check!(p, st)).state).toBe('pending');
+    await expect(world({ runs: run('completed', 'failure') }).tools['project.deploy']!.check!(p, st)).rejects.toThrow(/failure/);
+    const ok = await world({ runs: run('completed', 'success') }).tools['project.deploy']!.check!(p, st);
+    expect(ok).toMatchObject({ state: 'done', result: { url: 'https://site.conta.workers.dev' } });
   });
 });

@@ -1,7 +1,7 @@
 import { BROWSER_SOURCE, RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
 import { redact, validateLeaJob, type LeaJob } from '@uob/security';
-import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, workersUrl } from '@uob/connectors';
+import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, putGithubSecret, workersUrl } from '@uob/connectors';
 
 /** Portas para credenciais: o motor nunca vê tokens; cada ferramenta pede só o que precisa, decifrado em memória. */
 export interface Ports {
@@ -72,6 +72,12 @@ const badDns = (p: Record<string, unknown>) => first(
   typeof p.content === 'string' && p.content.length >= 1 && p.content.length <= 500 && !/[\u0000-\u001f]/.test(p.content) ? null : 'content inválido',
   p.ttl === undefined || p.ttl === 1 || (Number(p.ttl) >= 60 && Number(p.ttl) <= 86400) ? null : 'ttl: 1 (automático) ou 60–86400',
   p.proxied === undefined || (typeof p.proxied === 'boolean' && String(p.type) !== 'TXT') ? null : 'proxied só para A/AAAA/CNAME');
+
+/* ───────── Deploy de projeto gerado (site estático em Cloudflare Workers) ───────── */
+const WORKER_NAME = /^[a-z0-9][a-z0-9-]{1,40}$/;
+export const siteWorkerName = (repo: string) => repo.split('/')[1]!.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+export const SITE_WRANGLER = (name: string) => `name = "${name}"\ncompatibility_date = "2025-01-01"\n\n[assets]\ndirectory = "./public"\n`;
+export const SITE_WORKFLOW = ['name: deploy', 'on:', '  push: { branches: [main] }', '  workflow_dispatch:', 'concurrency: { group: deploy, cancel-in-progress: false }', 'jobs:', '  deploy:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: npx --yes wrangler@4 deploy', '        env:', '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}', '          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}', ''].join('\n');
 
 export function buildTools(ports: Ports, selfRepo?: string): Registry {
   const gh = async (path: string, init: RequestInit = {}) => {
@@ -270,10 +276,15 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
       verify: async (p) => (await gh(`/repos/${p.repo}`)).ok }),
 
     T({ id: 'project.scaffold', label: 'Gravar os arquivos de um projeto novo em uma branch (1 commit)', kind: 'code.change', provider: 'github', environment: 'development', params: 'repo, branch, files: [{path, content}] (até 25 arquivos, 100 KB cada), message?',
-      validate: (p) => first(badRepo(p), badBranch(p.branch), ['main', 'master'].includes(String(p.branch)) ? 'não grave direto em main: use uma branch e abra um PR' : null, isSelf(p.repo, selfRepo) ? 'componente soberano: o próprio bot não é alterado por geração de projeto' : null, badScaffold(p.files)),
+      validate: (p) => first(badRepo(p), badBranch(p.branch), isSelf(p.repo, selfRepo) ? 'componente soberano: o próprio bot não é alterado por geração de projeto' : null, badScaffold(p.files)),
       resource: (p) => `${p.repo}#${p.branch} (${(p.files as unknown[]).length} arquivos)`,
       run: async (p) => {
         const repo = String(p.repo); const files = p.files as { path: string; content: string }[];
+        if (['main', 'master'].includes(String(p.branch))) { // exceção estreita: repositório criado agora, só com o commit inicial
+          const info = (await (await ok(await gh(`/repos/${repo}`), 'ler repositório')).json()) as { created_at: string };
+          const commits = (await (await ok(await gh(`/repos/${repo}/commits?per_page=3`), 'ler commits')).json()) as unknown[];
+          if (Date.now() - Date.parse(info.created_at) > 60 * 60_000 || commits.length > 1) throw new Error('Gravar direto em main só é permitido em repositório criado há menos de 1 hora e ainda sem alterações. Use uma branch e abra um PR.');
+        }
         const def = ((await (await ok(await gh(`/repos/${repo}`), 'ler repositório')).json()) as { default_branch: string }).default_branch;
         const head = ((await (await ok(await gh(`/repos/${repo}/git/ref/heads/${def}`), 'ler branch base')).json()) as { object: { sha: string } }).object.sha;
         const baseTree = ((await (await ok(await gh(`/repos/${repo}/git/commits/${head}`), 'ler commit base')).json()) as { tree: { sha: string } }).tree.sha;
@@ -286,6 +297,39 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
       },
       check: async (p) => { const paths = await treePaths(String(p.repo), String(p.branch)); const want = (p.files as { path: string }[]).map((f) => f.path); return paths && want.every((w) => paths.includes(w)) ? { state: 'done', result: { branch: p.branch, files: want.length, confirmed: true } } : { state: 'absent' }; },
       verify: async (p) => { const paths = await treePaths(String(p.repo), String(p.branch)); return Boolean(paths) && (p.files as { path: string }[]).every((f) => paths!.includes(f.path)); } }),
+
+
+    T({ id: 'project.deploy', label: 'Publicar site estático do projeto na Cloudflare (Workers)', kind: 'deploy', provider: 'cloudflare', environment: 'production', params: 'repo (dono/nome; arquivos do site em public/ com index.html), name? (nome do Worker; padrão = nome do repositório)', maxWaitMs: 12 * 60_000, timeoutMs: 40_000,
+      validate: (p) => first(badRepo(p), isSelf(p.repo, selfRepo) ? 'o deploy do próprio bot é feito pela pipeline dele' : null, WORKER_NAME.test(String(p.name ?? siteWorkerName(String(p.repo ?? '/x')))) ? null : 'name inválido (minúsculas, números e hífen)'),
+      resource: (p) => `${p.repo} → Worker ${p.name ?? siteWorkerName(String(p.repo))}`,
+      run: async (p) => {
+        const repo = String(p.repo); const name = String(p.name ?? siteWorkerName(repo));
+        const ghTok = await ports.github(); const { token: cfTok, account } = await ports.cloudflare();
+        const me = ((await (await ok(await gh('/user'), 'ler conta')).json()) as { login: string }).login;
+        if (me.toLowerCase() !== repo.split('/')[0]!.toLowerCase()) throw new Error(`O repositório precisa ser da conta conectada (${me}).`);
+        const def = ((await (await ok(await gh(`/repos/${repo}`), 'ler repositório')).json()) as { default_branch: string }).default_branch;
+        if (!(await fileText(repo, 'public/index.html', def))) throw new Error(`Não achei public/index.html na branch ${def}. Os arquivos do site precisam estar em public/ (grave-os antes, no branch ${def}).`);
+        await putGithubSecret(ghTok, repo, 'CLOUDFLARE_API_TOKEN', cfTok, ports.fetcher);
+        await putGithubSecret(ghTok, repo, 'CLOUDFLARE_ACCOUNT_ID', account, ports.fetcher);
+        for (const [path, content] of [['wrangler.toml', SITE_WRANGLER(name)], ['.github/workflows/deploy.yml', SITE_WORKFLOW]] as const) {
+          const cur = await fileText(repo, path, def); if (cur?.text === content) continue;
+          await ok(await gh(`/repos/${repo}/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: `chore: ${path} (deploy do OPS Bot)`, content: b64(content), branch: def, ...(cur ? { sha: cur.sha } : {}) }) }), `gravar ${path} (o token do GitHub precisa da permissão "Workflows: Read and write")`);
+        }
+        return { worker: name, branch: def, started: true };
+      },
+      check: async (p, s) => {
+        const repo = String(p.repo); const name = String(p.name ?? siteWorkerName(repo));
+        const r = await gh(`/repos/${repo}/actions/workflows/deploy.yml/runs?per_page=5`);
+        if (r.status === 404) return { state: 'absent' };
+        const runs = ((await (await ok(r, 'ler execuções')).json()) as { workflow_runs: { status: string; conclusion: string | null; created_at: string; html_url: string }[] }).workflow_runs;
+        const run = runs.find((x) => Date.parse(x.created_at) >= s.startedAt - 120_000);
+        if (!run) return Date.now() - s.startedAt < 120_000 ? { state: 'pending' } : { state: 'absent' };
+        if (run.status !== 'completed') return { state: 'pending' };
+        if (run.conclusion !== 'success') throw new Error(`O deploy terminou com "${run.conclusion}" (${run.html_url}).`);
+        const { token, account } = await ports.cloudflare();
+        return { state: 'done', result: { conclusion: 'success', run: run.html_url, url: await workersUrl(token, account, name, ports.fetcher) } };
+      },
+      verify: async (_p, r) => (r as { conclusion?: string }).conclusion === 'success' && /^https:\/\//.test(String((r as { url?: string }).url)) }),
 
     /* ── Cloudflare: leitura ── */
     T({ id: 'cloudflare.workers.list', label: 'Listar Workers da conta', kind: 'read', provider: 'cloudflare', environment: 'production', params: '—', validate: () => null, resource: () => 'workers',
