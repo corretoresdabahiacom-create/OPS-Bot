@@ -430,6 +430,15 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     const r2 = (await (await w.post('/api/chat', { message: 'crie um projeto' })).json()) as { reply: string };
     expect(r2.reply).not.toContain('"reply"'); expect(r2.reply).toMatch(/cortada|menor/);
   });
+  it('chat: IA só-leitura propôs escrita → passa sozinho para a próxima IA da cadeia', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/gemini', { token: 'AIza' + 'g'.repeat(35) }); await w.post('/api/connections/groq', { token: 'gsk_' + 'q'.repeat(40) });
+    expect((await w.post('/api/policy', { llm: { chain: ['gemini', 'groq'], writeProviders: ['groq'] } })).status).toBe(200);
+    const plan = JSON.stringify({ reply: 'Vou criar a branch.', plan: { title: 'Nova branch', steps: [{ id: 's1', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/x' } }] } });
+    w.llm.push(plan, plan);
+    const r = (await (await w.post('/api/chat', { message: 'crie a branch feat/x' })).json()) as { reply: string; task: { state: string } | null };
+    expect(w.provCalls).toEqual(['generativelanguage.googleapis.com', 'api.groq.com']);
+    expect(r.reply).not.toContain('Não consegui montar'); expect(r.task?.state).toBe('awaiting_approval'); expect(r.reply).toContain('groq');
+  });
   it('custos: o chat registra tokens e respeita o limite mensal', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     await w.post('/api/chat', { message: 'oi' });

@@ -334,9 +334,10 @@ export const __resetLlmState = () => { cooldown.clear(); lastProvider = ''; }; /
 const classify = (e: unknown): LlmError['kind'] => e instanceof LlmError ? e.kind : /credit|saldo|billing|cr[eé]dito/i.test(String((e as Error)?.message)) ? 'no_credit' : /recusad|revogad|401|403/i.test(String((e as Error)?.message)) ? 'auth' : /429|limite de uso/i.test(String((e as Error)?.message)) ? 'rate' : /5\d\d/.test(String((e as Error)?.message)) ? 'server' : 'other';
 /** Teto de saída por resposta do chat: projetos novos levam vários arquivos num JSON só (1500 cortava a resposta). */
 const CHAT_MAX_TOKENS = 4000;
-async function askChain(env: Env, fetcher: typeof fetch, llm: LlmConfig, sys: string, msgs: ChatMsg[], usage: { inTok: number; outTok: number }): Promise<{ text: string; provider: LlmProvider; attempts: string[] }> {
+async function askChain(env: Env, fetcher: typeof fetch, llm: LlmConfig, sys: string, msgs: ChatMsg[], usage: { inTok: number; outTok: number }, skip: Set<string> = new Set()): Promise<{ text: string; provider: LlmProvider; attempts: string[] }> {
   const attempts: string[] = [];
   for (const p of llm.chain as LlmProvider[]) {
+    if (skip.has(p)) { attempts.push(`${p}: pulado nesta conversa (resposta inadequada)`); continue; }
     if ((cooldown.get(p) ?? 0) > Date.now()) { attempts.push(`${p}: em pausa (falhou há pouco)`); continue; }
     const model = p === 'anthropic' ? llm.model : llm.models[p] ?? DEFAULT_MODELS[p];
     try {
@@ -410,21 +411,36 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
   const msgs: ChatMsg[] = [...(Array.isArray(b.history) ? b.history : []).slice(-8).map((h) => ({ role: h.role === 'assistant' ? 'assistant' as const : 'user' as const, content: String(h.content ?? '').slice(0, 1500) })), { role: 'user', content: message }];
   let out: { reply?: string; plan?: { title?: string; steps?: StepSpec[] } | null } = {};
   let errs: string[] = []; let used_: { provider: LlmProvider; attempts: string[] } = { provider: 'anthropic', attempts: [] };
-  for (let attempt = 0; attempt < 2; attempt++) { // 1 reparo automático se o plano não passar na validação tipada
+  const skip = new Set<LlmProvider>(); const base = msgs.slice(); let repairs = 0; let lastErrs: string[] = [];
+  /** Troca de IA sozinha: se a resposta atual não serve (só leitura, plano inválido após reparo), tenta a próxima da cadeia. */
+  const switchAi = (p: LlmProvider, why: string): boolean => {
+    if (skip.size + 1 >= (llm.chain as string[]).length) return false;
+    skip.add(p); lastErrs = [why]; repairs = 0; msgs.length = 0; msgs.push(...base); return true;
+  };
+  for (let attempt = 0; attempt < 8; attempt++) {
     const usage = { inTok: 0, outTok: 0 };
-    const { text: rawText, provider, attempts } = await askChain(env, fetcher, llm, sys, msgs, usage); used_ = { provider, attempts }; const text = asText(rawText);
+    let got: Awaited<ReturnType<typeof askChain>>;
+    try { got = await askChain(env, fetcher, llm, sys, msgs, usage, skip); }
+    catch (e) { if (skip.size && e instanceof HttpError) { errs = out.plan ? lastErrs : []; break; } throw e; } // nenhuma outra IA disponível: devolve o último motivo
+    const { text: rawText, provider, attempts } = got; used_ = { provider, attempts }; const text = asText(rawText);
     await bump(env, dayKey, { calls: 1, ...usage }); await bump(env, monKey, { calls: 1, ...usage });
     try { out = extractJson(text) as typeof out; } catch (e) {
       errs = [(e as Error).message]; out = { reply: text.slice(0, 600), plan: null };
-      if (/^\s*\{?\s*"reply"/.test(text) || text.trimStart().startsWith('{')) { // JSON cortado ou inválido: 1 nova tentativa com pedido menor; nunca despeja o JSON cru no painel
-        if (attempt === 0) { msgs.push({ role: 'assistant', content: text.slice(0, 1500) }, { role: 'user', content: 'Sua resposta veio cortada ou com JSON inválido. Responda de novo SOMENTE com o JSON completo e válido, com arquivos bem menores (no máximo 5 arquivos, até 40 linhas cada).' }); continue; }
+      if (/^\s*\{?\s*"reply"/.test(text) || text.trimStart().startsWith('{')) { // JSON cortado ou inválido: 1 nova tentativa com pedido menor; depois outra IA; nunca despeja o JSON cru no painel
+        if (repairs < 1) { repairs++; msgs.push({ role: 'assistant', content: text.slice(0, 1500) }, { role: 'user', content: 'Sua resposta veio cortada ou com JSON inválido. Responda de novo SOMENTE com o JSON completo e válido, com arquivos bem menores (no máximo 5 arquivos, até 40 linhas cada).' }); continue; }
         out = { reply: 'A IA gerou uma resposta longa demais e ela veio cortada, então não montei o plano. Peça um projeto menor (poucos arquivos) ou conecte uma IA mais forte em Conexões.', plan: null };
+        if (switchAi(provider, 'resposta cortada')) continue;
       }
     }
     if (!out.plan) { errs = []; break; }
     errs = validatePlan(Array.isArray(out.plan.steps) ? out.plan.steps : [], deps.tools);
-    if (!errs.length && !(llm.writeProviders as string[]).includes(used_.provider)) { const w = (out.plan.steps ?? []).filter((s) => !['read', 'analyze', 'logs.read'].includes(deps.tools[s.tool]?.kind ?? 'x')).map((s) => s.tool); if (w.length) { errs = [`O provedor ${used_.provider} só pode propor leitura (sem escrita): ${w.join(', ')}. Libere a escrita para ele em Configurações ou reponha o crédito do Claude`]; break; } }
+    if (!errs.length && !(llm.writeProviders as string[]).includes(used_.provider)) {
+      const w = (out.plan.steps ?? []).filter((s) => !['read', 'analyze', 'logs.read'].includes(deps.tools[s.tool]?.kind ?? 'x')).map((s) => s.tool);
+      if (w.length) { const why = `O provedor ${used_.provider} só pode propor leitura (sem escrita): ${w.join(', ')}. Libere a escrita para ele em Configurações ou reponha o crédito do Claude`; if (switchAi(provider, why)) { errs = []; continue; } errs = [why]; break; }
+    }
     if (!errs.length) break;
+    if (repairs >= 1) { if (switchAi(provider, errs.join(' | '))) { errs = []; continue; } break; }
+    repairs++;
     msgs.push({ role: 'assistant', content: JSON.stringify(out) }, { role: 'user', content: `O plano foi recusado pela validação: ${errs.join(' | ')}. Corrija e responda de novo só com o JSON.` });
   }
   let reply = redact(String(out.reply ?? '')).slice(0, 2000);
