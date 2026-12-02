@@ -518,6 +518,35 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect(((await (await w.post('/api/chat', { message: 'publique', appId: 'vitrine' })).json()) as { task: unknown }).task).not.toBeNull();
     expect((await handle(new Request('https://x/api/cloudflare/check'), w.env, w.f)).status).toBe(401);
   });
+  it('caderno de aprendizados: registra falha e acerto sem segredo, entra no contexto do chat e aceita anotações', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
+    const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
+    await w.post(`/api/tasks/${t.id}/steps/b/reject`); // falha registrada
+    let book = (await (await w.get('/api/playbook')).json()) as { tools: Record<string, { ok: number; fail: number; lastFail?: { error: string } }> };
+    expect(book.tools['github.branch.create']!.fail).toBe(1);
+    w.llm.push(JSON.stringify({ reply: 'ok', plan: null })); await w.post('/api/chat', { message: 'oi' });
+    expect(w.prompts[w.prompts.length - 1]!).toContain('LIÇÕES APRENDIDAS'); expect(w.prompts[w.prompts.length - 1]!).toContain('github.branch.create falhou');
+    const t2 = (await (await w.post('/api/tasks', { ...plan, idempotencyKey: 'k2' })).json()) as { id: string }; await w.post(`/api/tasks/${t2.id}/steps/b/approve`); // acerto depois da falha
+    await w.get('/api/tasks'); book = (await (await w.get('/api/playbook')).json()) as typeof book; expect(book.tools['github.branch.create']!.ok).toBe(1);
+    w.llm.push(JSON.stringify({ reply: 'ok', plan: null })); await w.post('/api/chat', { message: 'oi de novo' });
+    expect(w.prompts[w.prompts.length - 1]!).toContain('mas funcionou depois');
+    // anotação do dono: sem segredo
+    const n = await w.post('/api/playbook/notes', { text: 'o token precisa da permissão Secrets ghp_' + 'x'.repeat(36) }); expect(n.status).toBe(201);
+    expect(JSON.stringify(await (await w.get('/api/playbook')).json())).not.toContain('ghp_' + 'x'.repeat(36));
+    expect((await w.post('/api/playbook/notes', { text: 'a' })).status).toBe(400);
+    for (const [path, method] of [['/api/playbook', 'GET'], ['/api/playbook/notes', 'POST'], ['/api/apps/qualquer/checklist', 'GET']] as const)
+      expect((await handle(new Request(`https://x${path}`, { method, body: method === 'POST' ? '{"text":"hack"}' : undefined }), w.env, w.f)).status).toBe(401);
+  });
+  it('checklist de preparo: sem repositório e sem GitHub conectado diz o que fazer; app inexistente dá 404', async () => {
+    const w = world(); await w.ready();
+    expect((await w.get('/api/apps/nao-existe/checklist')).status).toBe(404);
+    await w.post('/api/apps', { name: 'Sem Repo' });
+    const a = (await (await w.get('/api/apps/sem-repo/checklist')).json()) as { checks: { id: string; ok: boolean | null; fix?: string }[]; next: string | null };
+    expect(a.checks.find((c) => c.id === 'repo')!.ok).toBe(false); expect(a.next).toContain('Repositório'); expect(JSON.stringify(a)).not.toMatch(/ghp_|sbp_|eyJ/);
+    await w.post('/api/apps', { name: 'Com Repo', repo: 'dono/com-repo', supabaseRef: 'abcdefghij0123456789' });
+    const b = (await (await w.get('/api/apps/com-repo/checklist')).json()) as { checks: { id: string; ok: boolean | null }[] };
+    expect(b.checks.length).toBeGreaterThan(1); expect(b.checks.every((c) => ['boolean', 'object'].includes(typeof c.ok))).toBe(true);
+  });
   it('projeto novo com banco termina registrando o app (referência {{s2.ref}} validada)', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     const REF = 'abcdefghij0123456789';

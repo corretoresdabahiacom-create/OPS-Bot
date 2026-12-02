@@ -36,3 +36,4 @@ Lista autoritativa: `apps/api/src/index.ts`. Cobertura de teste: `packages/engin
 - `POST /api/chat` aceita `appId`: o contexto passa a ser só o registro desse app e planos que mirem outro repositório/projeto são recusados.
 - Com `appId`, `lea.read`/`lea.run` só valem com `cwd` dentro de `localFolder`, e repositórios precisam ser da `githubAccount` do app. `POST /api/apps` substitui o registro inteiro (permite limpar campos); a ferramenta `app.registry.upsert` do bot mescla.
 - Campos `cloudflareAccount` e `workerName` no registro; com `appId`, `project.deploy` exige `name` = `workerName`. `GET /api/cloudflare/check` (proprietário) testa, só com leituras, se o token alcança Workers, KV e zonas.
+- `GET /api/apps/:id/checklist` (proprietário): preparo para o deploy, só leituras. `GET /api/playbook`, `POST /api/playbook/notes`, `DELETE /api/playbook/notes/:id`: caderno de aprendizados (redigido; lido pelo chat).

@@ -53,6 +53,42 @@ function CfCheck() {
     </div>);
 }
 
+interface Check { id: string; label: string; ok: boolean | null; detail: string; fix?: string }
+/** Preparo para o deploy automático: confere (só leitura) repositório, arquivos, fluxo, secrets, Worker e Supabase e diz o próximo passo. */
+function Preparo({ appId }: { appId: string }) {
+  const [r, setR] = useState<{ checks: Check[]; next: string | null } | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const run = async () => { setBusy(true); setErr(''); try { setR(await api(`/api/apps/${appId}/checklist`)); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  return (
+    <div className="space-y-2 font-mono text-[11px]">
+      <button disabled={busy} onClick={() => void run()} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">{busy ? 'Verificando…' : r ? '↻ Verificar de novo' : 'Verificar preparo agora'}</button>
+      {err && <div className="text-red-400">✕ {err}</div>}
+      {r && <ul className="space-y-1">{r.checks.map((c) => <li key={c.id} className="rounded border border-white/5 p-2"><span className={c.ok === true ? 'text-acid' : c.ok === false ? 'text-red-400' : 'text-slate-500'}>{c.ok === true ? '✓' : c.ok === false ? '✕' : '–'}</span> <span className="text-slate-200">{c.label}</span> <span className="text-slate-500">· {c.detail}</span>{c.ok === false && c.fix && <div className="text-amber-300 mt-0.5">→ {c.fix}</div>}</li>)}</ul>}
+      {r && <div className={r.next ? 'text-amber-300' : 'text-acid'}>{r.next ? `Próximo passo: ${r.next}` : '✓ Tudo pronto para o deploy automático.'}</div>}
+    </div>);
+}
+
+interface Book { tools: Record<string, { ok: number; fail: number; lastOkAt?: number; lastFail?: { at: number; error: string } }>; flows: { at: number; tools: string[] }[]; notes: { id: string; at: number; text: string; tool?: string }[] }
+/** Caderno de aprendizados: o que deu certo e o que deu errado em cada ferramenta. O chat lê isto antes de planejar. */
+function Aprendizados() {
+  const [b, setB] = useState<Book | null>(null); const [err, setErr] = useState(''); const [txt, setTxt] = useState('');
+  const load = useCallback(async () => { try { setB(await api<Book>('/api/playbook')); } catch (e) { setErr((e as Error).message); } }, []);
+  useEffect(() => { void load(); }, [load]);
+  const add = async () => { try { await api('/api/playbook/notes', 'POST', { text: txt }); setTxt(''); await load(); } catch (e) { setErr((e as Error).message); } };
+  const del = async (id: string) => { try { await api(`/api/playbook/notes/${id}`, 'DELETE'); await load(); } catch (e) { setErr((e as Error).message); } };
+  const tools = b ? Object.entries(b.tools).sort((a, c) => c[1].fail - a[1].fail) : [];
+  return (
+    <div className="glass rounded-2xl p-4 border border-white/10 space-y-3 font-mono text-xs">
+      <p className="text-slate-400">O bot anota o resultado de cada etapa (sem segredos) e lê este caderno antes de planejar, para não repetir o que falhou. Você também pode anotar o que aprendeu.</p>
+      {err && <div className="text-red-400">✕ {err}</div>}
+      {b && !tools.length && <div className="text-slate-500">Ainda sem registros. Eles aparecem conforme as tarefas rodam.</div>}
+      {tools.map(([t, v]) => <div key={t} className="rounded border border-white/5 p-2"><span className="text-neon">{t}</span> <span className="text-acid">✓ {v.ok}</span> <span className={v.fail ? 'text-red-400' : 'text-slate-500'}>✕ {v.fail}</span>{v.lastFail && <div className={`mt-1 ${v.lastOkAt && v.lastOkAt > v.lastFail.at ? 'text-slate-500' : 'text-amber-300'}`}>última falha: {v.lastFail.error}{v.lastOkAt && v.lastOkAt > v.lastFail.at ? ' (depois funcionou)' : ''}</div>}</div>)}
+      {b?.flows.length ? <div className="text-slate-400">Sequências que funcionaram: {b.flows.map((f, i) => <div key={i} className="text-acid">{f.tools.join(' → ')}</div>)}</div> : null}
+      {b?.notes.map((n) => <div key={n.id} className="flex justify-between gap-2 rounded border border-white/5 p-2"><span>📝 {n.text}</span><button onClick={() => void del(n.id)} className="text-red-400">apagar</button></div>)}
+      <div className="flex gap-2"><input aria-label="Nova anotação" value={txt} maxLength={300} onChange={(e) => setTxt(e.target.value)} placeholder="Ex.: o token do GitHub precisa da permissão Secrets" className={inp} />
+        <button disabled={txt.trim().length < 3} onClick={() => void add()} className="px-4 rounded-lg border border-neon/40 text-neon disabled:opacity-40 shrink-0">Anotar</button></div>
+    </div>);
+}
+
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return <label className="block font-mono text-xs text-slate-400">{label}{children}{hint && <span className="block mt-1 text-[11px] text-slate-500">{hint}</span>}</label>;
 }
@@ -76,7 +112,7 @@ function AppForm({ value, onChange, lockName, roots }: { value: Draft; onChange:
     </div>);
 }
 
-const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação']];
+const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['preparo', 'Preparo para deploy']];
 
 /** Planilha do app: cabeçalho com botões que expandem/recolhem cada parte do registro e, logo abaixo, o chat só deste app. */
 function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row: AppRow; devs: Dev[]; roots: string[] | null; reload: () => Promise<void>; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
@@ -128,6 +164,7 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
               <CfCheck />
               <Field label="Endereço do site (https)"><input className={`${inp} mt-1`} value={draft.siteUrl ?? ''} maxLength={200} onChange={(e) => setDraft({ ...draft, siteUrl: e.target.value })} /></Field>
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
+            {show('preparo') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PREPARO PARA DEPLOY AUTOMÁTICO</h3><Preparo appId={row.id} /></div>}
             <div className="flex flex-wrap gap-2 font-mono text-xs">
               <button disabled={busy || !dirty} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
               <button onClick={onRemove} className="px-3 py-2 rounded-lg border border-red-400/40 text-red-400">Remover do registro</button>
@@ -158,7 +195,7 @@ function AppFormPc({ draft, setDraft, roots, devs, reload, saved }: { draft: Dra
 export function Apps() {
   const [rows, setRows] = useState<AppRow[] | null>(null); const [sel, setSel] = useState<string | null>(null);
   const [err, setErr] = useState(''); const [devs, setDevs] = useState<Dev[] | null>(null);
-  const [novo, setNovo] = useState<Draft | null>(null); const [busy, setBusy] = useState(false); const [conn, setConn] = useState(false);
+  const [novo, setNovo] = useState<Draft | null>(null); const [busy, setBusy] = useState(false); const [conn, setConn] = useState(false); const [book, setBook] = useState(false);
   const load = useCallback(async () => { try { setRows(await api<AppRow[]>('/api/apps')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
   const loadDevs = useCallback(async () => { try { setDevs((await api<{ devices: Dev[] }>('/api/lea/devices')).devices.filter((x) => !x.revoked)); } catch { setDevs(null); } }, []);
   useEffect(() => { void load(); void loadDevs(); }, [load, loadDevs]);
@@ -174,8 +211,10 @@ export function Apps() {
         <button onClick={() => setNovo(novo ? null : { name: '', status: 'planejado' })} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon">{novo ? '✕ Cancelar' : '+ Novo app'}</button>
         <button onClick={() => void download()} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">⭳ Baixar para Excel (.csv)</button>
         <button onClick={() => setConn(!conn)} aria-expanded={conn} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">{conn ? '▾' : '▸'} Conexões (GitHub, Cloudflare, IAs)</button>
+        <button onClick={() => setBook(!book)} aria-expanded={book} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">{book ? '▾' : '▸'} Aprendizados do bot</button>
       </div>
       {conn && <div className="glass rounded-2xl p-4 border border-white/10"><Wizard /></div>}
+      {book && <Aprendizados />}
       {novo && (
         <section className="glass rounded-2xl p-4 border border-neon/30 space-y-4" aria-label="Cadastro de app novo">
           <h2 className="font-display text-sm tracking-[.2em] text-neon">NOVO APP · CADASTRO COMPLETO</h2>

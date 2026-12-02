@@ -3,6 +3,7 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-02
+- Preparo para deploy automático por app (`GET /api/apps/:id/checklist`, só leituras): confere repositório, public/index.html, deploy.yml, secrets e variáveis do GitHub (só nomes), Worker e secrets do Worker, projeto Supabase e site, e diz o próximo passo. Caderno de aprendizados (`/api/playbook`): registra o resultado de cada etapa (sem segredos), anotações do dono, e entra no contexto do chat como LIÇÕES APRENDIDAS. Novo `docs/DEPLOY_PASSO_A_PASSO.md`.
 - Cloudflare no cadastro do app: campos conta Cloudflare e nome do Worker (cadastro, planilha, tabela e registro do bot); o chat do app só publica com o Worker do app; botão "Verificar permissões do token Cloudflare" (`GET /api/cloudflare/check`, só leituras). Rótulos que parecem token são recusados.
 - Painel: todo botão muda de cor ao clicar; botão Editar (nome e limite) nas contas Supabase; menu principal enxuto (Meus Apps, Tarefas, Aprovações, Dashboard) com o resto em "Avançado"; aviso global quando há etapas aguardando aprovação; na planilha do app, a pasta do PC é autorizada com 1 clique (a própria pasta ou a pasta-mãe) e o comando `.\lea.ps1 roots add` aparece pronto para copiar.
 - Contas Supabase: o mesmo token não cria conta repetida (atualiza a existente); mesmo nome com token novo troca o token; botão "Remover" em cada conta, "Limpar repetidas e revogadas" e "Apagar do histórico". Recusa remover conta com projeto vinculado.
