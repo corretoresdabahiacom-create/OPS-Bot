@@ -332,6 +332,8 @@ let lastProvider = '';
 const cooldown = new Map<string, number>();
 export const __resetLlmState = () => { cooldown.clear(); lastProvider = ''; }; // testes // por isolate; evita martelar um provedor sem crédito
 const classify = (e: unknown): LlmError['kind'] => e instanceof LlmError ? e.kind : /credit|saldo|billing|cr[eé]dito/i.test(String((e as Error)?.message)) ? 'no_credit' : /recusad|revogad|401|403/i.test(String((e as Error)?.message)) ? 'auth' : /429|limite de uso/i.test(String((e as Error)?.message)) ? 'rate' : /5\d\d/.test(String((e as Error)?.message)) ? 'server' : 'other';
+/** Teto de saída por resposta do chat: projetos novos levam vários arquivos num JSON só (1500 cortava a resposta). */
+const CHAT_MAX_TOKENS = 4000;
 async function askChain(env: Env, fetcher: typeof fetch, llm: LlmConfig, sys: string, msgs: ChatMsg[], usage: { inTok: number; outTok: number }): Promise<{ text: string; provider: LlmProvider; attempts: string[] }> {
   const attempts: string[] = [];
   for (const p of llm.chain as LlmProvider[]) {
@@ -340,12 +342,12 @@ async function askChain(env: Env, fetcher: typeof fetch, llm: LlmConfig, sys: st
     try {
       if (p === 'workers-ai') {
         await credGate(env, true); if (!env.AI) { attempts.push('workers-ai: não ligado neste Worker'); continue; }
-        return { text: await askWorkersAi(env.AI, model, sys, msgs, 1500, usage), provider: p, attempts };
+        return { text: await askWorkersAi(env.AI, model, sys, msgs, CHAT_MAX_TOKENS, usage), provider: p, attempts };
       }
-      if (p === 'pollinations') { await credGate(env, true); return { text: await askOpenAICompat('pollinations', '', model, sys, msgs, fetcher, 1500, usage), provider: p, attempts }; }
+      if (p === 'pollinations') { await credGate(env, true); return { text: await askOpenAICompat('pollinations', '', model, sys, msgs, fetcher, CHAT_MAX_TOKENS, usage), provider: p, attempts }; }
       let token: string;
       try { token = (await connToken(env, p, undefined, true)).token; } catch (e) { if (e instanceof HttpError && e.status === 409) { attempts.push(`${p}: não conectado`); continue; } throw e; } // 423 (bloqueado) sobe: nada de credencial fora de ACTIVE
-      const text = p === 'anthropic' ? await askClaude(token, sys, msgs, fetcher, 1500, model, usage) : await askOpenAICompat(p, token, model, sys, msgs, fetcher, 1500, usage);
+      const text = p === 'anthropic' ? await askClaude(token, sys, msgs, fetcher, CHAT_MAX_TOKENS, model, usage) : await askOpenAICompat(p, token, model, sys, msgs, fetcher, CHAT_MAX_TOKENS, usage);
       return { text, provider: p, attempts };
     } catch (e) {
       if (e instanceof HttpError) throw e;
@@ -412,7 +414,13 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
     const usage = { inTok: 0, outTok: 0 };
     const { text: rawText, provider, attempts } = await askChain(env, fetcher, llm, sys, msgs, usage); used_ = { provider, attempts }; const text = asText(rawText);
     await bump(env, dayKey, { calls: 1, ...usage }); await bump(env, monKey, { calls: 1, ...usage });
-    try { out = extractJson(text) as typeof out; } catch (e) { errs = [(e as Error).message]; out = { reply: text.slice(0, 600), plan: null }; }
+    try { out = extractJson(text) as typeof out; } catch (e) {
+      errs = [(e as Error).message]; out = { reply: text.slice(0, 600), plan: null };
+      if (/^\s*\{?\s*"reply"/.test(text) || text.trimStart().startsWith('{')) { // JSON cortado ou inválido: 1 nova tentativa com pedido menor; nunca despeja o JSON cru no painel
+        if (attempt === 0) { msgs.push({ role: 'assistant', content: text.slice(0, 1500) }, { role: 'user', content: 'Sua resposta veio cortada ou com JSON inválido. Responda de novo SOMENTE com o JSON completo e válido, com arquivos bem menores (no máximo 5 arquivos, até 40 linhas cada).' }); continue; }
+        out = { reply: 'A IA gerou uma resposta longa demais e ela veio cortada, então não montei o plano. Peça um projeto menor (poucos arquivos) ou conecte uma IA mais forte em Conexões.', plan: null };
+      }
+    }
     if (!out.plan) { errs = []; break; }
     errs = validatePlan(Array.isArray(out.plan.steps) ? out.plan.steps : [], deps.tools);
     if (!errs.length && !(llm.writeProviders as string[]).includes(used_.provider)) { const w = (out.plan.steps ?? []).filter((s) => !['read', 'analyze', 'logs.read'].includes(deps.tools[s.tool]?.kind ?? 'x')).map((s) => s.tool); if (w.length) { errs = [`O provedor ${used_.provider} só pode propor leitura (sem escrita): ${w.join(', ')}. Libere a escrita para ele em Configurações ou reponha o crédito do Claude`]; break; } }

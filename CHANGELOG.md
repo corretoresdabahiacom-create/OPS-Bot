@@ -3,6 +3,7 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-02
+- Chat: limite de saída da IA sobe de 1500 para 4000 tokens (projetos com vários arquivos eram cortados); JSON cortado leva 1 nova tentativa e nunca é mostrado cru no painel.
 - Corrige "text.slice is not a function" no chat: respostas de IA em objeto ou lista (Workers AI/Mistral) são normalizadas para texto.
 - `wrangler.toml`: KV `VAULT` fixado no namespace `uob-vault`.
 

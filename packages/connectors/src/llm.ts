@@ -99,7 +99,7 @@ export async function askOpenAICompat(p: CompatProvider, key: string, model: str
 export interface AiBinding { run(model: string, input: Record<string, unknown>): Promise<unknown> }
 export async function askWorkersAi(ai: AiBinding, model: string, system: string, messages: ChatMsg[], maxTokens = 1500, usage?: { inTok: number; outTok: number }): Promise<string> {
   let out: { response?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-  try { out = (await ai.run(model, { messages: [{ role: 'system', content: system }, ...messages], max_tokens: Math.min(maxTokens, 2000) })) as typeof out; }
+  try { out = (await ai.run(model, { messages: [{ role: 'system', content: system }, ...messages], max_tokens: Math.min(maxTokens, 4000) })) as typeof out; }
   catch (e) { const m = String((e as Error)?.message ?? e); throw new LlmError(/neurons|quota|limit|capacity|429/i.test(m) ? 'no_credit' : 'server', `workers-ai: ${redact(m).slice(0, 160)}`); }
   if (!out?.response) throw new LlmError('other', 'workers-ai: resposta vazia');
   if (usage) { usage.inTok += out.usage?.prompt_tokens ?? 0; usage.outTok += out.usage?.completion_tokens ?? 0; }

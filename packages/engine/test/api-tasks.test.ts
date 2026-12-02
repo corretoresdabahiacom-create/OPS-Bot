@@ -420,6 +420,16 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect((await w.post(`/api/tasks/${t.id}/retry`)).status).toBe(409); // não reprocessa o que não falhou
   });
 
+  it('chat: JSON cortado pela IA leva 1 nova tentativa; se persistir, nunca despeja o JSON cru no painel', async () => {
+    const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
+    const cut = '{"reply":"Vou criar","plan":{"title":"x","steps":[{"id":"s1","tool":"project.scaffold","params":{"files":[{"path":"a.html","content":"<html>';
+    w.llm.push(cut, JSON.stringify({ reply: 'Pronto, plano menor.', plan: null }));
+    const r1 = (await (await w.post('/api/chat', { message: 'crie um projeto' })).json()) as { reply: string };
+    expect(r1.reply).toContain('plano menor'); // a 2ª tentativa foi usada
+    w.llm.push(cut, cut);
+    const r2 = (await (await w.post('/api/chat', { message: 'crie um projeto' })).json()) as { reply: string };
+    expect(r2.reply).not.toContain('"reply"'); expect(r2.reply).toMatch(/cortada|menor/);
+  });
   it('custos: o chat registra tokens e respeita o limite mensal', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     await w.post('/api/chat', { message: 'oi' });
