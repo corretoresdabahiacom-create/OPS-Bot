@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Tasks } from './Chat';
-import SupabaseAccounts from './SupabaseAccounts';
 import { Apps } from './Apps';
 import { Approvals, Card, Dashboard, Settings, Sovereign, STATE_COLOR, useOverview } from './Admin';
 import { sb } from './supabase';
@@ -13,12 +12,11 @@ const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
   ['6', 'Execution Engine', 'partial'], ['7', 'Runners isolados (LEA: pendente)', 'partial'], ['8', 'Orquestrador (chat)', 'partial'],
   ['9', 'Navegador autônomo', 'partial'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
 ];
-type Tab = 'dash' | 'apps' | 'tasks' | 'approvals' | 'supabase' | 'lea' | 'audit' | 'sovereign' | 'settings';
-const NAV: [Tab, string, string][] = [['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['dash', 'Dashboard', '◈'], ['supabase', 'Contas Supabase', '⬡'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
-const ADVANCED: Tab[] = ['supabase', 'lea', 'audit', 'sovereign', 'settings'];
+type Tab = 'dash' | 'apps' | 'tasks' | 'approvals' | 'lea' | 'audit' | 'sovereign' | 'settings';
+const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
 
 export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => void }) {
-  const [tab, setTab] = useState<Tab>('apps'); const [adv, setAdv] = useState(false);
+  const [tab, setTab] = useState<Tab>('apps');
   const { d } = useOverview(45000);
   const state = d?.state ?? 'ACTIVE';
   const waiting = d?.approvals.length ?? 0;
@@ -27,11 +25,10 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
     <div className="min-h-screen grid-bg scan flex">
       <aside className="w-64 shrink-0 border-r border-neon/10 bg-void/80 backdrop-blur p-5 hidden md:flex flex-col gap-1" aria-label="Navegação">
         <div className="mb-8"><div className="font-display text-xl font-black tracking-widest text-neon glow">UNIVERSAL</div><div className="font-display text-xs tracking-[.5em] text-plasma">OPS · BOT</div></div>
-        {NAV.filter(([id]) => !ADVANCED.includes(id) || adv || tab === id).map(([id, label, icon]) => (
+        {NAV.map(([id, label, icon]) => (
           <button key={id} onClick={() => setTab(id)} aria-current={tab === id} className={`text-left px-3 py-2.5 rounded-lg font-mono text-sm flex items-center gap-3 transition ${tab === id ? 'bg-neon/10 text-neon border border-neon/30 shadow-[0_0_20px_-5px_#22e4ff]' : 'text-slate-400 hover:text-neon hover:bg-white/5 border border-transparent'}`}>
             <span className="w-5 text-center" aria-hidden>{icon}</span>{label}{badge(id)}
           </button>))}
-        <button onClick={() => setAdv(!adv)} aria-expanded={adv} className="text-left px-3 py-2 rounded-lg font-mono text-[11px] text-slate-500 hover:text-neon">{adv || ADVANCED.includes(tab) ? '▾' : '▸'} Avançado</button>
         <div className="mt-auto glass rounded-xl p-3 font-mono text-xs">
           <div className="text-slate-500">SISTEMA</div>
           <div className={`flex items-center gap-2 mt-1 ${STATE_COLOR[state]}`}><span className="w-2 h-2 rounded-full bg-current pulse" />{state}</div>
@@ -50,7 +47,6 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
         {tab === 'apps' && <Apps />}
         {tab === 'tasks' && <Tasks />}
         {tab === 'approvals' && <Approvals />}
-        {tab === 'supabase' && <SupabaseAccounts />}
         {tab === 'lea' && <Lea />}
         {tab === 'audit' && <Audit orgId={orgId} />}
         {tab === 'sovereign' && <Sovereign onChanged={() => undefined} />}
