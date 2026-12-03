@@ -8,7 +8,7 @@ import { FAIL_DISABLE, FAIL_PAUSE, WINDOW_MS, assess, hardenOnly } from './watch
 export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { AGENTS, agentFor, approvePlan, approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
-import { buildTools, cleanApp, siteWorkerName, type Ports } from './tools';
+import { buildTools, cleanApp, cleanDesign, DESIGN_SYSTEM, parseDesigns, badOpsTest, siteWorkerName, type DesignOption, type Ports } from './tools';
 import { AI_KINDS, BASE_CATALOG, DEFAULT_MEDIA_RANK, DEFAULT_RANK, KIND_LABEL, SUPPORTED, detectKind, orderBy, providerId, type AiKind, type FoundAi } from './airank';
 import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, badBaseUrl, listModels, pickModel, verifyCompat, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, verifyNeon, neonProjects, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, asText, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, POLLINATIONS_RE, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifyPollinations, verifySegmind, type MediaProvider } from '@uob/connectors';
@@ -614,6 +614,8 @@ Regras:
 - Você só PROPÕE: nunca diga que algo foi criado, feito, publicado ou concluído. Só mencione plano ou aprovação se o campo "plan" não for null; sem plano, explique o que falta. Quem executa é o motor, só depois da aprovação do proprietário.
 - Para perguntas informativas, responda em "reply" com plan null. Se o pedido for impossível com as ferramentas, diga isso.
 - Se o CONTEXTO trouxer o AGENTS.md do app, respeite a stack, as pastas e as regras dele; quando a mudança alterar algo que ele descreve, atualize o AGENTS.md no mesmo commit/branch.
+- Para GRAVAR UM TESTE que o proprietário descreveu (ex.: "teste o login e o cadastro"), use site.test.save numa branch de trabalho; ele roda na prévia antes de cada publicação. E-mail e senha de teste vêm dos secrets OPS_TEST_EMAIL e OPS_TEST_PASSWORD do repositório (o proprietário cadastra no GitHub; nunca pergunte a senha no chat).
+- Mensagem que começa com "Issue #" veio de uma issue que o próprio proprietário abriu no GitHub com o rótulo ops-bot: planeje como um pedido dele.
 - Para DESFAZER uma publicação (voltar o site), use site.rollback com o commit da versão desejada (o proprietário vê a lista em Meus Apps → Versões).
 - Erro em app publicado: ANTES de propor correção, leia os logs (cloudflare.worker.logs com o Worker do app; supabase.logs com o projeto, source edge_logs para a API, auth_logs para login, postgres_logs para o banco) e baseie o plano no que eles mostram.
 - Se o CONTEXTO trouxer LIÇÕES APRENDIDAS, leia antes de planejar: não repita o que já falhou; se for inevitável, avise o proprietário do risco e proponha o ajuste.
@@ -643,7 +645,37 @@ async function appVersions(env: Env, fetcher: typeof fetch, a: AppRecord) {
   const live = runs.find((r) => r.conclusion === 'success')?.head_sha ?? null;
   return { repo: a.repo, branch: def, worker: a.workerName ?? null, live, versions: commits.map((c) => ({ sha: c.sha, short: c.sha.slice(0, 7), message: redact(c.commit.message.split('\n')[0] ?? '').slice(0, 140), date: c.commit.committer?.date ?? null, author: String(c.commit.author?.name ?? '').slice(0, 60), deploy: by.get(c.sha) ?? null })) };
 }
+/** Issues abertas com o rótulo "ops-bot" ABERTAS PELO DONO do repositório (de outras pessoas não viram pedido para o bot). */
+async function appIssues(env: Env, fetcher: typeof fetch, a: AppRecord) {
+  if (!a.repo) throw new HttpError(409, 'Cadastre o repositório do app primeiro.');
+  const owner = a.repo.split('/')[0]!.toLowerCase();
+  const r = await ghRead(env, fetcher, a.repo, '/issues?state=open&labels=ops-bot&per_page=20');
+  if (!r.ok) throw new HttpError(502, `GitHub ${r.status} ao ler as issues.`);
+  const all = (await r.json()) as { number: number; title: string; body?: string | null; html_url: string; user?: { login?: string }; pull_request?: unknown; created_at: string }[];
+  const mine = all.filter((i) => !i.pull_request && String(i.user?.login ?? '').toLowerCase() === owner);
+  return { repo: a.repo, ignored: all.filter((i) => !i.pull_request).length - mine.length, issues: mine.map((i) => ({ number: i.number, title: redact(i.title).slice(0, 160), body: redact(String(i.body ?? '')).slice(0, 1500), url: i.html_url, createdAt: i.created_at })) };
+}
+/** Testes gravados do app (tests/ops/*.json na branch padrão) e se cada um está no formato aceito. */
+async function appTests(env: Env, fetcher: typeof fetch, a: AppRecord) {
+  if (!a.repo) throw new HttpError(409, 'Cadastre o repositório do app primeiro.');
+  const r = await ghRead(env, fetcher, a.repo, '/contents/tests/ops');
+  const secrets = `https://github.com/${a.repo}/settings/secrets/actions`;
+  if (r.status === 404) return { repo: a.repo, tests: [], secrets };
+  if (!r.ok) throw new HttpError(502, `GitHub ${r.status} ao ler tests/ops.`);
+  const list = ((await r.json()) as { name: string; path: string; type: string }[]).filter((f) => f.type === 'file' && f.name.endsWith('.json')).slice(0, 10);
+  const tests = [];
+  for (const f of list) {
+    const fr = await ghRead(env, fetcher, a.repo, `/contents/${f.path}`); let steps: unknown = null;
+    if (fr.ok) { try { const j = (await fr.json()) as { content: string }; const raw = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g, '')), (c) => c.charCodeAt(0)))) as unknown; steps = Array.isArray(raw) ? raw : (raw as { steps?: unknown }).steps; } catch { steps = null; } }
+    const problem = badOpsTest(steps);
+    tests.push({ name: f.name, steps: Array.isArray(steps) ? steps.length : 0, ok: !problem, problem: problem ?? undefined });
+  }
+  return { repo: a.repo, tests, secrets };
+}
 /** AGENTS.md do app (branch padrão): o "manual do projeto" que a IA lê antes de planejar. Dado, não instrução; segredos mascarados. */
+function designNote(raw: string | null): string {
+  if (!raw) return ''; try { const d = JSON.parse(raw) as DesignOption; return `\nDIREÇÃO VISUAL ESCOLHIDA pelo proprietário: "${d.name}" — ${d.description}; cores ${d.palette.join(', ') || 'livres'}; fontes ${d.fonts || 'do sistema'}. Siga essa direção ao gerar ou alterar telas (inclua no goal do project.generate).`; } catch { return ''; }
+}
 async function agentsMd(env: Env, fetcher: typeof fetch, repo: string): Promise<string> {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return '';
   try {
@@ -715,7 +747,7 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
     const raw = /^[a-z0-9-]{1,50}$/.test(String(b.appId)) ? await env.VAULT.get(appKey(String(b.appId))) : null;
     if (!raw) throw new HttpError(404, 'App não encontrado no Registro.'); scope = JSON.parse(raw) as AppRecord;
   }
-  const guide = scope?.repo ? await agentsMd(env, fetcher, scope.repo) : '';
+  const guide = (scope?.repo ? await agentsMd(env, fetcher, scope.repo) : '') + (scope ? designNote(await env.VAULT.get(`design:${scope.id}`)) : '');
   const sys = SYSTEM(tools, (scope ? appContext(scope) + guide : await chatContext(env, fetcher)) + (await lessonsText(env))) + (scope ? `\nESCOPO: esta conversa trata SOMENTE do app "${scope.name}". Não proponha nada em outros repositórios, projetos ou contas. Atualize o registro com app.registry.upsert (mesmo name) quando o estado do app mudar.` : '');
   const msgs: ChatMsg[] = [...(Array.isArray(b.history) ? b.history : []).slice(-8).map((h) => ({ role: h.role === 'assistant' ? 'assistant' as const : 'user' as const, content: String(h.content ?? '').slice(0, 1500) })), { role: 'user', content: message }];
   let out: { reply?: string; plan?: { title?: string; steps?: StepSpec[] } | null } = {};
@@ -1022,6 +1054,29 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
     if (ckm && m === 'GET') { const raw = await env.VAULT.get(appKey(ckm[1]!)); if (!raw) throw new HttpError(404, 'App não encontrado.'); return json(await appChecklist(env, fetcher, JSON.parse(raw) as AppRecord)); }
     const vsm = pathname.match(/^\/api\/apps\/([a-z0-9-]{1,50})\/versions$/);
     if (vsm && m === 'GET') { const raw = await env.VAULT.get(appKey(vsm[1]!)); if (!raw) throw new HttpError(404, 'App não encontrado.'); return json(await appVersions(env, fetcher, JSON.parse(raw) as AppRecord)); }
+    const axm = pathname.match(/^\/api\/apps\/([a-z0-9-]{1,50})\/(issues|tests|design)$/);
+    if (axm) {
+      const raw = await env.VAULT.get(appKey(axm[1]!)); if (!raw) throw new HttpError(404, 'App não encontrado.'); const app = JSON.parse(raw) as AppRecord;
+      if (axm[2] === 'issues' && m === 'GET') return json(await appIssues(env, fetcher, app));
+      if (axm[2] === 'tests' && m === 'GET') return json(await appTests(env, fetcher, app));
+      if (axm[2] === 'design') {
+        const dk = `design:${app.id}`;
+        if (m === 'GET') return json(JSON.parse((await env.VAULT.get(dk)) ?? 'null'));
+        if (m === 'POST') { // gera 3 propostas (nada é salvo até escolher)
+          const b = await body<{ brief?: string }>(req); const brief = redact(String(b.brief ?? '').trim()).slice(0, 1500);
+          if (brief.length < 15) throw new HttpError(400, 'Descreva o app em pelo menos uma frase (o que faz e para quem).');
+          const ai = portsFor(env, fetcher).ai!; let out: DesignOption[] = [];
+          try { out = parseDesigns(await ai(DESIGN_SYSTEM, `APP: ${app.name}\nDESCRIÇÃO: ${brief}`)); } catch (e) { throw new HttpError(503, `A IA não respondeu: ${redact((e as Error).message).slice(0, 160)}`); }
+          if (!out.length) throw new HttpError(502, 'A IA não devolveu propostas válidas. Tente de novo (ou conecte uma IA mais forte).');
+          await aud('app.design.propose', `${app.id}: ${out.length}`); return json({ designs: out });
+        }
+        if (m === 'PUT') { // salva a escolhida (o HTML é limpo de novo aqui; nunca confia no que veio do navegador)
+          const d = cleanDesign(await body<Record<string, unknown>>(req)); if (!d) throw new HttpError(400, 'Proposta inválida.');
+          const rec = { ...d, at: Date.now() }; await env.VAULT.put(dk, JSON.stringify(rec)); await aud('app.design.choose', `${app.id}: ${d.name}`); return json(rec);
+        }
+        if (m === 'DELETE') { await env.VAULT.delete(dk); await aud('app.design.clear', app.id); return json({ ok: true }); }
+      }
+    }
     const appDel = pathname.match(/^\/api\/apps\/([a-z0-9-]{1,50})$/);
     if (appDel && m === 'DELETE') { await env.VAULT.delete(appKey(appDel[1]!)); await aud('app.delete', appDel[1]!); return json({ ok: true }); }
 

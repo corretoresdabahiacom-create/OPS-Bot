@@ -513,6 +513,15 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect((await w.post('/api/apps', { name: 'Sem Repo' })).status).toBe(201);
     expect((await w.get('/api/apps/sem-repo/versions')).status).toBe(409); // sem repositório: nada a listar
     await w.handleRaw(new Request('https://x/api/apps/sem-repo', { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }));
+    // direção visual: 3 propostas, escolha limpa de novo no servidor e entra no contexto do chat do app
+    expect((await w.post('/api/apps/cadastro-clientes/design', { brief: 'curto' })).status).toBe(400);
+    w.llm.push(JSON.stringify({ designs: [{ name: 'Sóbria', description: 'corporativa', palette: ['#102030'], fonts: 'system-ui', html: '<!doctype html><h1>Clientes</h1><script>alert(1)</script><p>lista de clientes e contatos</p>' }] }));
+    const ds = (await (await w.post('/api/apps/cadastro-clientes/design', { brief: 'Cadastro de clientes para uma corretora pequena' })).json()) as { designs: { name: string; html: string }[] };
+    expect(ds.designs[0]!.name).toBe('Sóbria'); expect(ds.designs[0]!.html).not.toContain('<script');
+    const put = await w.handleRaw(new Request('https://x/api/apps/cadastro-clientes/design', { method: 'PUT', headers: { authorization: `Bearer ${w.token()}`, 'content-type': 'application/json' }, body: JSON.stringify({ ...ds.designs[0], html: ds.designs[0]!.html + '<img src="https://track.er/x.gif" onerror="x()">' }) }));
+    expect(put.status).toBe(200); expect(JSON.stringify(await put.json())).not.toContain('track.er');
+    w.llm.push(JSON.stringify({ reply: 'ok', plan: null })); await w.post('/api/chat', { message: 'oi', appId: 'cadastro-clientes' });
+    const lastP = w.prompts[w.prompts.length - 1]!; expect(lastP).toContain('DIREÇÃO VISUAL ESCOLHIDA'); expect(lastP).toContain('Sóbria');
     // chat do app: contexto só com o registro dele
     w.llm.push(JSON.stringify({ reply: 'ok', plan: null }));
     await w.post('/api/chat', { message: 'como está o app?', appId: 'cadastro-clientes' });

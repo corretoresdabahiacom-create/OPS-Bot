@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTools, GEN_SYSTEM, ROLLBACK_KEEP, dbFindings, parseReview, REVIEW_SYSTEM, scanText, FIX_SYSTEM, OPS_CHECK_YML, parseFix, pipelineFiles, SITE_WORKFLOW, SITE_WRANGLER, type Ports } from '../../../apps/api/src/tools';
+import { buildTools, badOpsTest, sanitizeMockup, parseDesigns, GEN_SYSTEM, ROLLBACK_KEEP, dbFindings, parseReview, REVIEW_SYSTEM, scanText, FIX_SYSTEM, OPS_CHECK_YML, parseFix, pipelineFiles, SITE_WORKFLOW, SITE_WRANGLER, type Ports } from '../../../apps/api/src/tools';
 import { checkProblems, parseOpsCheck } from '@uob/connectors';
 import { agentFor, validatePlan } from '@uob/engine';
 
@@ -366,5 +366,46 @@ describe('geração por fases e versões (itens 2+5)', () => {
     expect(w.calls.find((c) => c.method === 'PATCH')!.body).toEqual({ sha: 'rb1', force: false });
     await expect(world('diverged').tools['site.rollback']!.run({ repo: 'eu/site', to: 'abc1234' }, { key: 'k', attempt: 1, startedAt: 0 })).rejects.toThrow(/histórico/);
     expect(ROLLBACK_KEEP.test('public/index.html')).toBe(false);
+  });
+});
+
+describe('testes gravados e direções de design (itens 11+10)', () => {
+  it('badOpsTest: só ações conhecidas, navegação no próprio site, senha só pelo secret', () => {
+    expect(badOpsTest([{ do: 'goto', path: '/' }, { do: 'fill', selector: '#email', value: '{{env:OPS_TEST_EMAIL}}' }, { do: 'fill', selector: 'input[type=password]', value: '{{env:OPS_TEST_PASSWORD}}' }, { do: 'click', text: 'Entrar' }, { do: 'expect_text', text: 'Olá' }, { do: 'expect_no_errors' }])).toBeNull();
+    expect(badOpsTest([{ do: 'goto', path: 'https://evil.com' }])).toMatch(/próprio site/);
+    expect(badOpsTest([{ do: 'goto', path: '//evil.com' }])).toMatch(/próprio site/);
+    expect(badOpsTest([{ do: 'fill', selector: '#senha', value: 'minhasenha123' }])).toMatch(/OPS_TEST_PASSWORD/);
+    expect(badOpsTest([{ do: 'fill', selector: '#x', value: '{{env:GITHUB_TOKEN}}' }])).toMatch(/só \{\{env/);
+    expect(badOpsTest([{ do: 'eval', text: 'x' }])).toMatch(/não existe/);
+    expect(badOpsTest([{ do: 'fill', selector: '#k', value: 'sb_secret_' + 'a'.repeat(20) }])).toMatch(/segredo/);
+    expect(badOpsTest([])).toMatch(/1 a 30/);
+  });
+  it('site.test.save: grava tests/ops/<nome>.json numa branch de trabalho, em 1 commit', async () => {
+    const w = mk((c) => {
+      if (c.url.endsWith('/git/ref/heads/ops-preview')) return { body: { object: { sha: 'b0' } } };
+      if (c.url.endsWith('/git/commits/b0')) return { body: { tree: { sha: 't0' } } };
+      if (c.url.endsWith('/git/trees') && c.method === 'POST') return { status: 201, body: { sha: 't1' } };
+      if (c.url.endsWith('/git/commits') && c.method === 'POST') return { status: 201, body: { sha: 'c1' } };
+      if (c.url.endsWith('/git/refs') && c.method === 'POST') return { status: 422, body: {} };
+      if (c.url.endsWith('/git/refs/heads/ops-preview') && c.method === 'PATCH') return { body: {} };
+    });
+    const t = w.tools['site.test.save']!; const steps = [{ do: 'goto', path: '/' }, { do: 'expect_text', text: 'Agenda' }];
+    expect(t.validate({ repo: 'eu/site', branch: 'main', name: 'login', steps })).toMatch(/branch de trabalho/);
+    expect(t.validate({ repo: 'eu/site', branch: 'ops-preview', name: '../x', steps })).toMatch(/name/);
+    expect(agentFor(t)).toBe('developer');
+    expect(await t.run({ repo: 'eu/site', branch: 'ops-preview', name: 'login', steps }, {} as never)).toEqual({ path: 'tests/ops/login.json', branch: 'ops-preview' });
+    const tree = w.calls.find((c) => c.url.endsWith('/git/trees') && c.method === 'POST')!.body.tree;
+    expect(tree).toEqual([{ path: 'tests/ops/login.json', mode: '100644', type: 'blob', content: JSON.stringify(steps, null, 2) + '\n' }]);
+  });
+  it('mockups: sem scripts, eventos, links externos, formulários que enviam ou CSS remoto', () => {
+    const dirty = '<!doctype html><html><head><link rel="stylesheet" href="https://evil.com/x.css"><meta http-equiv="refresh" content="0;url=https://evil.com"><style>@import url(https://evil.com/a.css); body{background:url("https://t.com/p.png")}</style></head><body onload="x()"><script>alert(1)</script><img src="https://track.er/p.gif" onerror="steal()"><a href="javascript:alert(1)">a</a><form action="https://evil.com"><input></form><iframe src="https://x"></iframe><h1>Agenda</h1></body></html>';
+    const c = sanitizeMockup(dirty);
+    for (const bad of ['<script', 'onload', 'onerror', 'javascript:', 'evil.com', 'track.er', 't.com', '<form', '<iframe', '<meta', '<link', '@import']) expect(c).not.toContain(bad);
+    expect(c).toContain('<h1>Agenda</h1>');
+  });
+  it('parseDesigns: até 3, cores só em hex, HTML limpo', () => {
+    const d = parseDesigns(JSON.stringify({ designs: [{ name: 'Sóbria', description: 'corporativa', palette: ['#112233', 'red;}', '#fff'], fonts: 'system-ui, sans-serif', html: '<!doctype html><h1>Oi</h1><script>x</script><p>texto suficiente aqui</p>' }, { name: 'x', html: '' }, { name: 'Ousada', html: '<p>' + 'a'.repeat(60) + '</p>' }, { name: 'Calorosa', html: '<p>' + 'b'.repeat(60) + '</p>' }] }));
+    expect(d.map((x) => x.name)).toEqual(['Sóbria', 'Ousada']); // 'x' inválida; a 4ª fica fora do limite de 3
+    expect(d[0]!.palette).toEqual(['#112233', '#fff']); expect(d[0]!.html).not.toContain('<script');
   });
 });

@@ -70,6 +70,69 @@ function CfCheck() {
 
 interface Check { id: string; label: string; ok: boolean | null; detail: string; fix?: string }
 /** Preparo para o deploy automático: confere (só leitura) repositório, arquivos, fluxo, secrets, Worker e Supabase e diz o próximo passo. */
+interface DesignOpt { name: string; description: string; palette: string[]; fonts: string; html: string; at?: number }
+/** Direção visual: 3 propostas lado a lado (cada uma num iframe isolado, sem scripts); a escolhida guia a geração das telas. */
+function Design({ appId }: { appId: string }) {
+  const [cur, setCur] = useState<DesignOpt | null>(null); const [opts, setOpts] = useState<DesignOpt[]>([]); const [brief, setBrief] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  useEffect(() => { void api<DesignOpt | null>(`/api/apps/${appId}/design`).then(setCur).catch(() => undefined); }, [appId]);
+  const gen = async () => { setBusy(true); setErr(''); try { setOpts((await api<{ designs: DesignOpt[] }>(`/api/apps/${appId}/design`, 'POST', { brief })).designs); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const pick = async (d: DesignOpt) => { setBusy(true); setErr(''); try { setCur(await api(`/api/apps/${appId}/design`, 'PUT', d)); setOpts([]); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const clear = async () => { setBusy(true); try { await api(`/api/apps/${appId}/design`, 'DELETE'); setCur(null); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const Frame = ({ d }: { d: DesignOpt }) => <iframe title={`Proposta ${d.name}`} sandbox="" referrerPolicy="no-referrer" srcDoc={d.html} className="w-full h-72 rounded-lg border border-white/10 bg-white" />;
+  const Sw = ({ d }: { d: DesignOpt }) => <span className="inline-flex gap-1 align-middle">{d.palette.map((c) => <span key={c} title={c} className="inline-block w-3 h-3 rounded-sm border border-white/20" style={{ background: c }} />)}</span>;
+  return (
+    <div className="space-y-2 font-mono text-[11px]">
+      <p className="text-slate-500">Antes de gerar as telas, escolha o visual. O bot cria 3 propostas da tela inicial; a escolhida vira regra para o chat deste app.</p>
+      {cur && <div className="rounded border border-acid/30 p-2 space-y-2"><div className="text-acid">✓ Escolhida: {cur.name} <Sw d={cur} /> <span className="text-slate-400">· {cur.description}</span></div><Frame d={cur} /><button disabled={busy} onClick={() => void clear()} className="px-2 py-1 rounded border border-white/10 text-slate-400">Remover escolha</button></div>}
+      <textarea className={`${inp} min-h-[60px]`} value={brief} maxLength={1500} onChange={(e) => setBrief(e.target.value)} placeholder="O que o app faz e para quem (ex.: agenda para salão de beleza; clientes marcam horário pelo celular)" />
+      <button disabled={busy || brief.trim().length < 15} onClick={() => void gen()} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon disabled:opacity-40">{busy ? 'Criando propostas…' : 'Criar 3 propostas'}</button>
+      {err && <div className="text-red-400">✕ {err}</div>}
+      {opts.length > 0 && <div className="grid gap-3 lg:grid-cols-3">{opts.map((d) => (
+        <div key={d.name} className="rounded border border-white/10 p-2 space-y-2"><div className="text-slate-200">{d.name} <Sw d={d} /></div><div className="text-slate-500">{d.description}</div><Frame d={d} />
+          <button disabled={busy} onClick={() => void pick(d)} className="px-2 py-1 rounded border border-neon/40 text-neon">Escolher esta</button></div>))}</div>}
+    </div>);
+}
+
+interface Issue { number: number; title: string; body: string; url: string; createdAt: string }
+/** Issues do GitHub com o rótulo "ops-bot" abertas por você: "Planejar" leva o texto para o chat do app (nada roda sem a sua aprovação). */
+function Issues({ appId, onPlan }: { appId: string; onPlan: (t: string) => void }) {
+  const [r, setR] = useState<{ repo: string; ignored: number; issues: Issue[] } | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const load = async () => { setBusy(true); setErr(''); try { setR(await api(`/api/apps/${appId}/issues`)); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  return (
+    <div className="space-y-2 font-mono text-[11px]">
+      <p className="text-slate-500">Abra uma issue no repositório com o rótulo <span className="text-plasma">ops-bot</span> descrevendo o que quer. Só valem issues abertas por você (de outras pessoas são ignoradas).</p>
+      <button disabled={busy} onClick={() => void load()} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">{busy ? 'Carregando…' : r ? '↻ Atualizar' : 'Ver issues'}</button>
+      {err && <div className="text-red-400">✕ {err}</div>}
+      {r && !r.issues.length && <div className="text-slate-500">Nenhuma issue aberta com o rótulo ops-bot.{r.ignored ? ` (${r.ignored} de outras pessoas ignorada(s))` : ''}</div>}
+      {r && <ul className="space-y-1">{r.issues.map((i) => (
+        <li key={i.number} className="rounded border border-white/5 p-2 flex flex-wrap items-center gap-2">
+          <a href={i.url} target="_blank" rel="noreferrer noopener" className="text-plasma underline">#{i.number}</a><span className="text-slate-200 flex-1 min-w-[12rem]">{i.title}</span>
+          <button onClick={() => onPlan(`Issue #${i.number}: ${i.title}\n\n${i.body}`.slice(0, 1900))} className="px-2 py-1 rounded border border-neon/40 text-neon">Planejar no chat</button>
+        </li>))}</ul>}
+    </div>);
+}
+
+/** Testes gravados (tests/ops): rodam na prévia antes de cada publicação. A senha de teste fica só nos secrets do repositório. */
+function Testes({ appId, onPlan }: { appId: string; onPlan: (t: string) => void }) {
+  const [r, setR] = useState<{ repo: string; secrets: string; tests: { name: string; steps: number; ok: boolean; problem?: string }[] } | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const [desc, setDesc] = useState('');
+  const load = async () => { setBusy(true); setErr(''); try { setR(await api(`/api/apps/${appId}/tests`)); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  return (
+    <div className="space-y-2 font-mono text-[11px]">
+      <p className="text-slate-500">Cada teste abre a prévia num navegador e faz o caminho descrito (clicar, preencher, conferir textos). Se falhar, nada vai para o ar.</p>
+      <button disabled={busy} onClick={() => void load()} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">{busy ? 'Carregando…' : r ? '↻ Atualizar' : 'Ver testes'}</button>
+      {err && <div className="text-red-400">✕ {err}</div>}
+      {r && <>
+        {!r.tests.length && <div className="text-slate-500">Ainda não há testes gravados.</div>}
+        <ul className="space-y-1">{r.tests.map((t) => <li key={t.name} className="rounded border border-white/5 p-2"><span className={t.ok ? 'text-acid' : 'text-red-400'}>{t.ok ? '✓' : '✕'}</span> <span className="text-slate-200">{t.name}</span> <span className="text-slate-500">· {t.steps} passo(s)</span>{t.problem && <div className="text-amber-300">→ {t.problem}</div>}</li>)}</ul>
+        <div className="text-slate-400">Testes com login: cadastre <span className="text-plasma">OPS_TEST_EMAIL</span> e <span className="text-plasma">OPS_TEST_PASSWORD</span> (uma conta só de teste) em <a href={r.secrets} target="_blank" rel="noreferrer noopener" className="underline text-plasma">Secrets do repositório</a>. Nunca escreva a senha aqui ou no chat.</div>
+      </>}
+      <div className="flex flex-wrap gap-2"><input className={`${inp} flex-1 min-w-[14rem]`} value={desc} maxLength={600} onChange={(e) => setDesc(e.target.value)} placeholder="Descreva um teste (ex.: entrar, criar um compromisso e ver ele na lista)" />
+        <button disabled={desc.trim().length < 10} onClick={() => onPlan(`Grave um teste do site (site.test.save, branch ops-preview) que faça: ${desc.trim()}`)} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon disabled:opacity-40">Gravar pelo chat</button></div>
+    </div>);
+}
+
 interface Version { sha: string; short: string; message: string; date: string | null; author: string; deploy: { status: string; conclusion: string | null; url: string } | null }
 /** Versões publicadas: cada commit da branch padrão com o resultado do deploy. "Voltar" cria uma tarefa que pede a sua aprovação. */
 function Versoes({ appId, name }: { appId: string; name: string }) {
@@ -248,12 +311,14 @@ function AppForm({ value, onChange }: { value: Draft; onChange: (d: Draft) => vo
     </div>);
 }
 
-const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['migrar', 'Migrar banco'], ['preparo', 'Preparo para deploy'], ['versoes', 'Versões']];
+const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['migrar', 'Migrar banco'], ['preparo', 'Preparo para deploy'], ['design', 'Direção visual'], ['issues', 'Issues do GitHub'], ['testes', 'Testes gravados'], ['versoes', 'Versões']];
 
 /** Planilha do app: cabeçalho com botões que expandem/recolhem cada parte do registro e, logo abaixo, o chat só deste app. */
 function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row: AppRow; devs: Dev[]; roots: string[] | null; reload: () => Promise<void>; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
   const [open, setOpen] = useState<Set<string>>(new Set(['registro']));
   const [draft, setDraft] = useState<Draft>(row); const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState<{ n: number; text: string }>({ n: 0, text: '' });
+  const plan = (text: string) => { setAsk((a) => ({ n: a.n + 1, text })); setTimeout(() => document.getElementById(`chat-${row.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); };
   useEffect(() => { setDraft(row); }, [row]);
   const toggle = (k: string) => setOpen((o) => { const n = new Set(o); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const all = open.size === SECTIONS.length;
@@ -302,16 +367,19 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
             {show('migrar') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">BANCO DE DADOS · MIGRAR</h3><div className="grid gap-3 md:grid-cols-2"><MigrateSheet draft={draft} setDraft={setDraft} /></div><p className="font-mono text-[11px] text-slate-500">Salve o registro e peça no chat: "migre o banco". O bot mostra o plano e cada etapa pede a sua aprovação.</p></div>}
             {show('preparo') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PREPARO PARA DEPLOY AUTOMÁTICO</h3><Preparo appId={row.id} /></div>}
+            {show('design') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">DIREÇÃO VISUAL</h3><Design appId={row.id} /></div>}
+            {show('issues') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">ISSUES DO GITHUB</h3><Issues appId={row.id} onPlan={plan} /></div>}
+            {show('testes') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">TESTES GRAVADOS</h3><Testes appId={row.id} onPlan={plan} /></div>}
             {show('versoes') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">VERSÕES E DESFAZER</h3><Versoes appId={row.id} name={row.name} /></div>}
             <div className="flex flex-wrap gap-2 font-mono text-xs">
               <button disabled={busy || !dirty || Object.keys(appErrors(draft)).length > 0} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
               <button onClick={onRemove} className="px-3 py-2 rounded-lg border border-red-400/40 text-red-400">Remover do registro</button>
             </div>
           </div>)}
-        <div className="border-t border-white/10 pt-4 space-y-2">
+        <div id={`chat-${row.id}`} className="border-t border-white/10 pt-4 space-y-2">
           <h3 className="font-mono text-[11px] text-slate-500 tracking-widest">CHAT DO APP</h3>
           <p className="font-mono text-[11px] text-slate-500">O bot só enxerga este registro e só propõe ações neste repositório, conta GitHub e pasta. Cada alteração pede a sua aprovação aqui mesmo.</p>
-          <Chat key={row.id} appId={row.id} />
+          <Chat key={`${row.id}:${ask.n}`} appId={row.id} draft={ask.text || undefined} />
         </div>
       </div>
     </section>);

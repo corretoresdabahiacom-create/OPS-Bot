@@ -5,7 +5,7 @@ import type { Task, Tool } from './index';
 export interface AgentDef { id: string; label: string; role: string; tools: string[]; providers?: string[]; maxMutating: number }
 export const AGENTS: AgentDef[] = [
   { id: 'discovery', label: 'Discovery', role: 'Lê o estado real dos serviços antes de planejar.', tools: ['github.repo.read', 'supabase.migrations.status', 'cloudflare.url', 'cloudflare.workers.list', 'cloudflare.deployments', 'cloudflare.kv.list', 'cloudflare.zones', 'cloudflare.dns.list', 'cloudflare.worker.logs', 'supabase.logs'], maxMutating: 0 },
-  { id: 'developer', label: 'Developer', role: 'Cria branches, grava arquivos e abre Pull Requests.', tools: ['github.repo.create', 'project.scaffold', 'project.generate', 'github.branch.create', 'github.file.put', 'github.pr.open'], maxMutating: 8 },
+  { id: 'developer', label: 'Developer', role: 'Cria branches, grava arquivos e abre Pull Requests.', tools: ['github.repo.create', 'project.scaffold', 'project.generate', 'site.test.save', 'github.branch.create', 'github.file.put', 'github.pr.open'], maxMutating: 8 },
   { id: 'github', label: 'GitHub', role: 'Configura integrações do repositório (runner, navegador).', tools: ['github.runner.install'], maxMutating: 2 },
   { id: 'database', label: 'Database', role: 'Aplica migrations versionadas.', tools: ['supabase.project.create', 'supabase.schema.apply', 'supabase.migrations.apply', 'supabase.auth.urls'], maxMutating: 4 },
   { id: 'cloud', label: 'Cloud', role: 'Publica na Cloudflare e ajusta DNS (com aprovação).', tools: ['github.deploy', 'project.deploy', 'project.pipeline', 'site.promote', 'site.rollback', 'cloudflare.dns.upsert'], maxMutating: 4 },
