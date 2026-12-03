@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, apiImage } from './api';
 import { Chat } from './Chat';
-import Wizard from './Wizard';
 
 type Status = 'planejado' | 'em_construcao' | 'no_ar' | 'com_problema' | 'arquivado';
 interface AppRow { id: string; name: string; repo?: string; githubAccount?: string; localFolder?: string; cloudflareAccount?: string; workerName?: string; supabaseAccount?: string; migrateProvider?: 'supabase' | 'neon' | 'firebase'; migrateTarget?: string; migrateAccount?: string; supabaseRef?: string; siteUrl?: string; status: Status; notes?: string; updatedAt: number }
@@ -64,7 +63,7 @@ function CfCheck() {
   return (
     <div className="space-y-1 font-mono text-[11px]">
       <button disabled={busy} onClick={() => void run()} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">Verificar permissões do token Cloudflare</button>
-      {err && <div className="text-red-400">✕ {err} (conecte o token em Meus Apps → Conexões)</div>}
+      {err && <div className="text-red-400">✕ {err} (conecte o token da Cloudflare no cadastro do app)</div>}
       {r && <div className="text-slate-300">{mark(r.workers)} publicar Workers · {mark(r.kv)} KV · {mark(r.zones)} domínios/DNS (leitura)<div className="text-slate-500">{r.note}</div>{(!r.workers || !r.kv) && <div className="text-amber-300">Falta permissão: crie o token com o modelo "Edit Cloudflare Workers" e reconecte.</div>}</div>}
     </div>);
 }
@@ -216,7 +215,7 @@ function AppForm({ value, onChange }: { value: Draft; onChange: (d: Draft) => vo
     </div>);
 }
 
-const SECTIONS: [string, string][] = [['conexoes', 'Conexões (tokens)'], ['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['migrar', 'Migrar banco'], ['preparo', 'Preparo para deploy']];
+const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['migrar', 'Migrar banco'], ['preparo', 'Preparo para deploy']];
 
 /** Planilha do app: cabeçalho com botões que expandem/recolhem cada parte do registro e, logo abaixo, o chat só deste app. */
 function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row: AppRow; devs: Dev[]; roots: string[] | null; reload: () => Promise<void>; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
@@ -245,7 +244,6 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
       <div className="p-4 space-y-4">
         {open.size > 0 && (
           <div className="space-y-4">
-            {show('conexoes') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">CONEXÕES · GITHUB, CLOUDFLARE, SUPABASE E IAs</h3><p className="font-mono text-[11px] text-slate-500">Os tokens ficam no cofre do bot, nunca neste registro. Conecte uma vez; vale para todos os apps.</p><div className="glass rounded-2xl p-4 border border-white/10"><Wizard /></div></div>}
             {show('registro') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">REGISTRO</h3>
               <div className="grid gap-3 md:grid-cols-2">
                 <Field label="Nome"><input className={`${inp} mt-1`} value={draft.name} disabled /></Field>
@@ -306,7 +304,7 @@ function AppFormPc({ draft, setDraft, roots, devs, reload, saved }: { draft: Dra
 export function Apps() {
   const [rows, setRows] = useState<AppRow[] | null>(null); const [sel, setSel] = useState<string | null>(null);
   const [err, setErr] = useState(''); const [devs, setDevs] = useState<Dev[] | null>(null);
-  const [novo, setNovo] = useState<Draft | null>(null); const [busy, setBusy] = useState(false); const [book, setBook] = useState(false); const [list, setList] = useState(false); const [conn, setConn] = useState(false); const [q, setQ] = useState('');
+  const [novo, setNovo] = useState<Draft | null>(null); const [busy, setBusy] = useState(false); const [book, setBook] = useState(false); const [list, setList] = useState(false); const [q, setQ] = useState('');
   const load = useCallback(async () => { try { setRows(await api<AppRow[]>('/api/apps')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
   const loadDevs = useCallback(async () => { try { setDevs((await api<{ devices: Dev[] }>('/api/lea/devices')).devices.filter((x) => !x.revoked)); } catch { setDevs(null); } }, []);
   useEffect(() => { void load(); void loadDevs(); }, [load, loadDevs]);
@@ -323,11 +321,9 @@ export function Apps() {
       <div className="flex flex-wrap gap-2 font-mono text-xs">
         <button onClick={() => setNovo(novo ? null : { name: '', status: 'planejado' })} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon">{novo ? '✕ Cancelar' : '+ Adicionar App'}</button>
         <button onClick={() => void download()} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">⭳ Baixar para Excel (.csv)</button>
-        <button onClick={() => setConn(!conn)} aria-expanded={conn} className="px-4 py-2 rounded-lg bg-plasma/10 border border-plasma/40 text-plasma">{conn ? '▾' : '▸'} Conexões (tokens: GitHub, Supabase, Cloudflare, IAs)</button>
         <button onClick={() => setList(!list)} aria-expanded={list} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">{list ? '▾' : '▸'} Listar apps{rows ? ` (${rows.length})` : ''}</button>
         <button onClick={() => setBook(!book)} aria-expanded={book} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">{book ? '▾' : '▸'} Aprendizados do bot</button>
       </div>
-      {conn && <div className="glass rounded-2xl p-4 border border-plasma/30 space-y-2"><p className="font-mono text-[11px] text-slate-400">Aqui você cola cada token uma vez. Ele vai para o cofre do bot, nunca para o registro nem para o chat. Vale para todos os apps.</p><Wizard /></div>}
       {book && <Aprendizados />}
       {novo && (
         <section className="glass rounded-2xl p-4 border border-neon/30 space-y-4" aria-label="Cadastro de app novo">

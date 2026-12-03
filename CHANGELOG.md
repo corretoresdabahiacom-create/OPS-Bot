@@ -51,3 +51,4 @@ Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 - fix(ui): botão "Conexões (tokens)" de volta no topo de Meus Apps (e aviso no cadastro); nome vazio não fica vermelho antes de digitar.
 - refactor(ui): Conexões sem a etapa "Republicar o próprio bot" (o bot se atualiza pela pipeline do GitHub); só ficam as conexões.
 - feat(apps): "Adicionar App" com o token de cada serviço na própria seção (GitHub fine-grained, Supabase, Cloudflare), botão Conectar que valida e guarda no cofre, lista dos projetos que a conta Supabase já tem; seção "Banco de dados · migrar" (DE banco atual → PARA Supabase ou Neon com nome, conta e token; Firebase explicado e ainda não migrado). Nova conexão Neon (verifica a API key e lista projetos).
+- refactor(ui): Assistente de Conexões saiu de Meus Apps e da tela do app (os tokens ficam no cadastro de cada app); fica recolhido em Configurações → "Tokens salvos" só para revogar ou trocar.

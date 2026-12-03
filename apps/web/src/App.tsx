@@ -4,6 +4,7 @@ import { Apps } from './Apps';
 import { Approvals, Card, Dashboard, Settings, Sovereign, STATE_COLOR, useOverview } from './Admin';
 import { sb } from './supabase';
 import { Lea } from './Lea';
+import Wizard from './Wizard';
 
 interface DbAudit { seq: number; at: string; actor: string; action: string; resource: string; result: string; hash: string }
 const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
@@ -50,7 +51,7 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
         {tab === 'lea' && <Lea />}
         {tab === 'audit' && <Audit orgId={orgId} />}
         {tab === 'sovereign' && <Sovereign onChanged={() => undefined} />}
-        {tab === 'settings' && <Settings />}
+        {tab === 'settings' && <div className="space-y-6"><Settings /><details className="glass rounded-2xl p-4 border border-white/10"><summary className="cursor-pointer font-mono text-xs text-slate-400">Tokens salvos (revogar ou trocar)</summary><div className="mt-4"><Wizard /></div></details></div>}
       </main>
     </div>
   );
