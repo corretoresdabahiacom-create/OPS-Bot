@@ -24,3 +24,23 @@ button:disabled { cursor: not-allowed; }
 button:active:not(:disabled) { transform: scale(.96); filter: brightness(1.4); }
 button.clicked:not(:disabled) { background-color: rgba(74,222,128,.28) !important; border-color: rgba(74,222,128,.9) !important; color: #86efac !important; }
 button:focus-visible { outline: 2px solid var(--color-neon); outline-offset: 2px; }
+
+/* ── Modo claro: troca as cores do tema (Tailwind v4 usa variáveis), então todas as telas mudam juntas ── */
+html.light {
+  color-scheme: light;
+  --color-void: #f3f6fb; --color-panel: #ffffff;
+  --color-neon: #0e7490; --color-plasma: #7c3aed; --color-acid: #15803d; --color-warn: #b45309; --color-alert: #dc2626;
+  --color-white: #0f172a; --color-black: #ffffff;
+  --color-slate-200: #1e293b; --color-slate-300: #334155; --color-slate-400: #475569; --color-slate-500: #5b677a; --color-slate-600: #94a3b8;
+  --color-red-400: #dc2626; --color-red-500: #dc2626; --color-red-950: #fee2e2; --color-amber-300: #b45309; --color-amber-400: #d97706; --color-amber-950: #fef3c7;
+}
+html.light body { color: #1e293b; }
+html.light .grid-bg { background-image: linear-gradient(rgba(15,23,42,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(15,23,42,.035) 1px, transparent 1px); }
+html.light .glass { background: #fff; border-color: rgba(15,23,42,.09); box-shadow: 0 1px 2px rgba(15,23,42,.05), 0 10px 30px -18px rgba(15,23,42,.25); backdrop-filter: none; }
+html.light .glow { text-shadow: none; }
+html.light .scan::after { display: none; }
+html.light input, html.light select, html.light textarea { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+html.light input:disabled { background: #f1f5f9; }
+html.light button.clicked:not(:disabled) { background-color: #dcfce7 !important; color: #15803d !important; }
+/* Rolagem discreta nos dois modos */
+* { scrollbar-width: thin; scrollbar-color: rgba(100,116,139,.45) transparent; }

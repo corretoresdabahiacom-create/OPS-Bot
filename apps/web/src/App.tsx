@@ -17,6 +17,13 @@ const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
 type Tab = 'dash' | 'chat' | 'apps' | 'tasks' | 'approvals' | 'lea' | 'audit' | 'sovereign' | 'settings';
 const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['chat', 'Chat', '✦'], ['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
 
+/** Alterna modo claro/escuro e lembra a escolha neste navegador. */
+function ThemeToggle({ compact }: { compact?: boolean }) {
+  const [light, setLight] = useState(() => document.documentElement.classList.contains('light'));
+  const flip = () => { const n = !light; setLight(n); document.documentElement.classList.toggle('light', n); try { localStorage.setItem('uob-theme', n ? 'light' : 'dark'); } catch { /* sem armazenamento */ } };
+  return <button onClick={flip} aria-label={light ? 'Usar modo escuro' : 'Usar modo claro'} title={light ? 'Modo escuro' : 'Modo claro'} className={`rounded-lg border border-white/10 font-mono text-xs text-slate-300 hover:border-neon/40 hover:text-neon ${compact ? 'shrink-0 px-3 py-2' : 'w-full px-3 py-2 text-left'}`}>{light ? '☾ Modo escuro' : '☀ Modo claro'}</button>;
+}
+
 export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => void }) {
   const [tab, setTab] = useState<Tab>('apps'); const [menu, setMenu] = useState(true);
   const [apps, setApps] = useState<{ id: string; name: string; status: string }[]>([]); const [chatApp, setChatApp] = useState('');
@@ -29,7 +36,7 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
   const badge = (id: Tab) => id === 'approvals' && waiting > 0 ? <span className="ml-auto text-[10px] bg-warn text-void rounded px-1.5">{waiting}</span> : null;
   return (
     <div className="min-h-screen grid-bg scan flex">
-      <aside className="w-64 shrink-0 border-r border-neon/10 bg-void/80 backdrop-blur p-5 hidden md:flex flex-col gap-1 h-screen sticky top-0" aria-label="Navegação">
+      <aside className="w-64 shrink-0 border-r border-neon/10 bg-void/80 backdrop-blur p-5 hidden md:flex flex-col gap-1 h-screen sticky top-0 overflow-y-auto" aria-label="Navegação">
         <div className="mb-5"><div className="font-display text-xl font-black tracking-widest text-neon glow">UNIVERSAL</div><div className="font-display text-xs tracking-[.5em] text-plasma">OPS · BOT</div></div>
         <button onClick={() => setMenu(!menu)} aria-expanded={menu} className="text-left px-3 py-2.5 rounded-lg font-mono text-sm flex items-center gap-3 text-slate-200 border border-white/10 hover:border-neon/40"><span className="w-5 text-center" aria-hidden>☰</span>Menu<span className="ml-auto text-slate-500">{menu ? '▴' : '▾'}</span></button>
         {menu && <div className="flex flex-col gap-1 pl-1">{NAV.map(([id, label, icon]) => (
@@ -37,20 +44,21 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
             <span className="w-5 text-center" aria-hidden>{icon}</span>{label}{badge(id)}
           </button>))}</div>}
         <div className="mt-4 flex items-center justify-between font-mono text-[11px] text-slate-500 tracking-widest px-1"><span>PROJETOS</span><button onClick={() => setTab('apps')} title="Adicionar App" className="text-neon hover:text-acid text-sm">＋</button></div>
-        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5 pr-1">
+        <div className="flex flex-col gap-0.5 max-h-[40vh] overflow-y-auto pr-1">
           <button onClick={() => openChat('')} className={`text-left px-3 py-2 rounded-lg font-mono text-xs truncate ${tab === 'chat' && !chatApp ? 'bg-neon/10 text-neon' : 'text-slate-400 hover:bg-white/5 hover:text-neon'}`}>✦ Chat geral</button>
           {apps.map((a) => <button key={a.id} onClick={() => openChat(a.id)} title={a.name} className={`text-left px-3 py-2 rounded-lg font-mono text-xs truncate ${tab === 'chat' && chatApp === a.id ? 'bg-neon/10 text-neon' : 'text-slate-300 hover:bg-white/5 hover:text-neon'}`}>▦ {a.name}</button>)}
           {!apps.length && <div className="px-3 py-2 font-mono text-[11px] text-slate-500">Nenhum projeto ainda. Clique em ＋.</div>}
         </div>
-        <div className="mt-3 glass rounded-xl p-3 font-mono text-xs">
+        <div className="mt-auto pt-3 space-y-2"><ThemeToggle /><div className="glass rounded-xl p-3 font-mono text-xs">
           <div className="text-slate-500">SISTEMA</div>
           <div className={`flex items-center gap-2 mt-1 ${STATE_COLOR[state]}`}><span className="w-2 h-2 rounded-full bg-current pulse" />{state}</div>
           <button onClick={onSignOut} className="mt-3 w-full text-[11px] text-slate-500 hover:text-alert">Sair</button>
-        </div>
+        </div></div>
       </aside>
       <main className="flex-1 min-w-0 p-4 md:p-10 max-w-7xl">
         <nav aria-label="Navegação" className="md:hidden -mx-4 -mt-4 mb-6 px-3 py-2 flex gap-2 overflow-x-auto border-b border-neon/10 bg-void/90 sticky top-0 z-40 backdrop-blur">
           {NAV.map(([id, label, icon]) => <button key={id} onClick={() => setTab(id)} className={`shrink-0 px-3 py-2 rounded-lg font-mono text-xs border ${tab === id ? 'bg-neon/10 text-neon border-neon/40' : 'text-slate-400 border-white/10'}`}>{icon} {label}{id === 'approvals' && waiting > 0 ? ` (${waiting})` : ''}</button>)}
+          <ThemeToggle compact />
           <button onClick={onSignOut} className="shrink-0 px-3 py-2 rounded-lg font-mono text-xs text-slate-500 border border-white/10">Sair</button>
         </nav>
         {waiting > 0 && tab !== 'approvals' && <button onClick={() => setTab('approvals')} className="mb-5 w-full text-left rounded-xl border border-warn/50 bg-warn/10 p-3 font-mono text-xs text-warn">✓ {waiting} {waiting === 1 ? 'etapa aguarda' : 'etapas aguardam'} a sua aprovação — clique para revisar</button>}
@@ -91,9 +99,9 @@ function Audit({ orgId }: { orgId: string }) {
       </div>
       {err && <p role="alert" className="font-mono text-xs text-amber-300 mb-3">⚠ {err}. Se a tabela não existir, aplique a migration 0004 na aba Conexões.</p>}
       {!rows ? <p aria-busy="true" className="text-slate-500 font-mono text-sm">Carregando…</p> : !rows.length ? <p className="text-slate-500 font-mono text-sm">Nenhum evento gravado ainda.</p> : (
-        <div className="overflow-auto"><table className="w-full font-mono text-xs">
-          <thead className="text-slate-500 text-left"><tr><th className="py-2">#</th><th>Hora</th><th>Ator</th><th>Ação</th><th>Recurso</th><th>Resultado</th><th>Hash</th></tr></thead>
-          <tbody>{rows.map((e) => <tr key={e.seq} className="border-t border-white/5"><td className="py-2 text-slate-500">{e.seq}</td><td>{new Date(e.at).toLocaleString('pt-BR')}</td><td className="text-plasma">{e.actor.split(':')[1] ?? e.actor}</td><td>{e.action}</td><td className="text-slate-400 break-all">{e.resource}</td><td className={e.result === 'ok' ? 'text-acid' : 'text-alert'}>{e.result}</td><td className="text-slate-500">{e.hash.slice(0, 12)}…</td></tr>)}</tbody>
+        <div className="overflow-auto"><table className="w-full font-mono text-xs min-w-[820px]">
+          <thead className="text-slate-500 text-left"><tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:whitespace-nowrap"><th>#</th><th>Hora</th><th>Ator</th><th>Ação</th><th>Recurso</th><th>Resultado</th><th>Hash</th></tr></thead>
+          <tbody>{rows.map((e) => <tr key={e.seq} className="border-t border-white/5 align-top [&>td]:px-2 [&>td]:py-2"><td className="text-slate-500">{e.seq}</td><td className="whitespace-nowrap">{new Date(e.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</td><td className="text-plasma">{e.actor.split(':')[1] ?? e.actor}</td><td className="break-words min-w-[10rem]">{e.action}</td><td className="text-slate-400 break-words min-w-[14rem]">{e.resource}</td><td className={`whitespace-nowrap ${e.result === 'ok' ? 'text-acid' : 'text-alert'}`}>{e.result === 'ok' ? '✓ ok' : `✕ ${e.result}`}</td><td className="text-slate-500 whitespace-nowrap" title={e.hash}>{e.hash.slice(0, 10)}…</td></tr>)}</tbody>
         </table></div>)}
     </Card>
   );

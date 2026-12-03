@@ -68,14 +68,13 @@ export function Dashboard({ phases }: { phases: [string, string, string][] }) {
         </Card>
         <Card title="CONEXÕES">
           <ul className="font-mono text-xs space-y-1.5">
-            {d.connections.filter((c) => c.provider !== 'anthropic' || true).map((c) => <li key={c.id} className="flex justify-between gap-2"><span>{c.provider} · {c.label}</span><span className={c.status === 'active' ? 'text-acid' : 'text-alert'}>{c.status === 'active' ? 'ativa' : c.status === 'revoked' ? 'revogada' : 'inválida'}</span></li>)}
-            {d.accounts.map((a) => <li key={a.label} className="flex justify-between gap-2"><span>supabase · {a.label}</span><span className={a.status === 'active' ? 'text-acid' : 'text-alert'}>{a.used}/{a.limit} projetos</span></li>)}
-            {!d.connections.length && !d.accounts.length && <li className="text-slate-500">Nada conectado. Use a aba Conexões.</li>}
+            {(() => { const seen = new Set<string>(); return d.connections.filter((c) => c.status === 'active').filter((c) => { const k = `${c.provider}|${c.label}`.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); })().map((c) => <li key={c.id} className="flex items-start justify-between gap-2 min-w-0"><span className="min-w-0 truncate" title={`${c.provider} · ${c.label}`}><span className="text-slate-500">{c.provider}</span> · {c.label.replace(/^https?:\/\/(www\.)?/, '').replace(/\.git$/, '')}</span><span className="shrink-0 text-acid">● ativa</span></li>)}
+            {d.accounts.map((a) => <li key={a.label} className="flex items-start justify-between gap-2 min-w-0"><span className="min-w-0 truncate" title={a.label}><span className="text-slate-500">supabase</span> · {a.label}</span><span className={`shrink-0 ${a.status === 'active' ? 'text-acid' : 'text-alert'}`}>{a.used}/{a.limit} projetos</span></li>)}
+            {d.connections.some((c) => c.status !== 'active') && <li className="text-slate-500 pt-1">{d.connections.filter((c) => c.status !== 'active').length} conexão(ões) revogada(s) ocultas.</li>}
+            {!d.connections.length && !d.accounts.length && <li className="text-slate-500">Nada conectado. Cole os tokens ao adicionar um app em Meus Apps.</li>}
           </ul>
         </Card>
-        <Card title="PROJETOS VINCULADOS">
-          <ul className="font-mono text-xs space-y-1.5">{d.bindings.map((b) => <li key={b.projectId} className="flex justify-between gap-2"><span>{b.projectId}</span><span className="text-slate-500">{b.projectRef.slice(0, 8)}…</span></li>)}{!d.bindings.length && <li className="text-slate-500">Nenhum projeto vinculado ainda.</li>}</ul>
-        </Card>
+        <AppsCard />
       </div>
       <Card title="HISTÓRICO RECENTE">
         <ul className="font-mono text-xs space-y-2">{d.recent.map((t) => <li key={t.id} className="flex flex-wrap justify-between gap-2"><span>{t.title} <span className="text-slate-500">· {t.origin ?? 'api'}</span></span><span className="text-slate-400">{t.state} · {new Date(t.at).toLocaleString('pt-BR')}</span></li>)}{!d.recent.length && <li className="text-slate-500">Nenhuma tarefa ainda. Peça algo no chat de um app (Meus Apps).</li>}</ul>
@@ -207,3 +206,19 @@ export function Settings() {
   );
 }
 export type { ProviderConnection };
+
+/** Resumo de Meus Apps no Dashboard (só dados públicos do registro). */
+function AppsCard() {
+  const [rows, setRows] = useState<{ id: string; name: string; status: string; siteUrl?: string }[] | null>(null);
+  useEffect(() => { void api<{ id: string; name: string; status: string; siteUrl?: string }[]>('/api/apps').then(setRows).catch(() => setRows([])); }, []);
+  const lbl: Record<string, [string, string]> = { planejado: ['Planejado', 'text-slate-400'], em_construcao: ['Em construção', 'text-warn'], no_ar: ['No ar', 'text-acid'], com_problema: ['Com problema', 'text-alert'], arquivado: ['Arquivado', 'text-slate-500'] };
+  return (
+    <Card title={`MEUS APPS${rows ? ` · ${rows.length}` : ''}`}>
+      <ul className="font-mono text-xs space-y-1.5">
+        {!rows && <li className="text-slate-500 animate-pulse">Carregando…</li>}
+        {rows?.slice(0, 8).map((r) => <li key={r.id} className="flex items-start justify-between gap-2 min-w-0"><span className="min-w-0 truncate">{r.siteUrl ? <a href={r.siteUrl} target="_blank" rel="noreferrer noopener" className="hover:text-neon underline-offset-2 hover:underline">{r.name}</a> : r.name}</span><span className={`shrink-0 ${lbl[r.status]?.[1] ?? 'text-slate-400'}`}>{lbl[r.status]?.[0] ?? r.status}</span></li>)}
+        {rows && !rows.length && <li className="text-slate-500">Nenhum app ainda. Adicione em Meus Apps.</li>}
+        {rows && rows.length > 8 && <li className="text-slate-500">e mais {rows.length - 8}…</li>}
+      </ul>
+    </Card>);
+}

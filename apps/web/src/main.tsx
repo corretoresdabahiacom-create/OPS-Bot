@@ -1,3 +1,5 @@
+/* Tema salvo (claro/escuro) aplicado antes de desenhar, para não piscar. */
+try { const t = localStorage.getItem('uob-theme'); if (t === 'light' || (!t && matchMedia('(prefers-color-scheme: light)').matches)) document.documentElement.classList.add('light'); } catch { /* sem armazenamento */ }
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import Root from './Root';
