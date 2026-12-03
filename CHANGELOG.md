@@ -43,3 +43,4 @@ Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 - fix(apps): nome do app aceita acentos (ex.: "Calendário"); o id é gerado sem acento. O formulário de cadastro marca em vermelho o campo errado, com a explicação logo abaixo, e só habilita "Salvar" quando tudo está certo. Avisa quando o endereço do site é o painel do Cloudflare.
 - feat(apps): basta informar o nome do app e o dono do GitHub: o repositório vira `dono/nome-do-app` e o Worker usa o nome do app (maiúsculas e acentos são corrigidos sozinhos).
 - refactor(ui): menu sem "Avançado" (Dashboard no topo, Meus Apps logo abaixo); "Contas Supabase" saiu do menu (já existe nas Conexões); Meus Apps ganhou "Listar apps" com busca; "Adicionar App" pede só o nome e o mínimo de GitHub, Supabase e Cloudflare; as Conexões (tokens) agora ficam na tela de cada app.
+- fix(ui): botão "Conexões (tokens)" de volta no topo de Meus Apps (e aviso no cadastro); nome vazio não fica vermelho antes de digitar.

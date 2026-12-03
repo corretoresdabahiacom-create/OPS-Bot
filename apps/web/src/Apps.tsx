@@ -14,7 +14,7 @@ export const slugId = (n: string) => n.normalize('NFD').replace(/[\u0300-\u036f]
 /** Mesmas regras do servidor, para marcar em vermelho o campo errado antes de enviar. */
 export function appErrors(d: Draft): Partial<Record<keyof Draft, string>> {
   const e: Partial<Record<keyof Draft, string>> = {}; const v = (k: keyof Draft) => String(d[k] ?? '').trim();
-  if (!/^[\p{L}\p{N}_ .-]{2,60}$/u.test(v('name')) || !slugId(v('name'))) e.name = 'Use de 2 a 60 caracteres: letras, números, espaço, ponto ou hífen.';
+  if (v('name') && (!/^[\p{L}\p{N}_ .-]{2,60}$/u.test(v('name')) || !slugId(v('name')))) e.name = 'Use de 2 a 60 caracteres: letras, números, espaço, ponto ou hífen.';
   if (v('githubAccount') && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(v('githubAccount') as string)) e.githubAccount = 'Só o nome de usuário do GitHub (letras, números e hífen).';
   if (v('repo') && !/^[\w.-]+(\/[\w.-]+)?$/.test(v('repo'))) e.repo = 'Escreva só o dono (ex.: corretoresdabahiacom-create) ou dono/nome. O bot completa o nome com o nome do app.';
   if (v('supabaseAccount') && !/^[\w .@+-]{2,80}$/.test(v('supabaseAccount'))) e.supabaseAccount = 'Só o rótulo ou e-mail da conta.';
@@ -208,7 +208,7 @@ function AppFormPc({ draft, setDraft, roots, devs, reload, saved }: { draft: Dra
 export function Apps() {
   const [rows, setRows] = useState<AppRow[] | null>(null); const [sel, setSel] = useState<string | null>(null);
   const [err, setErr] = useState(''); const [devs, setDevs] = useState<Dev[] | null>(null);
-  const [novo, setNovo] = useState<Draft | null>(null); const [busy, setBusy] = useState(false); const [book, setBook] = useState(false); const [list, setList] = useState(false); const [q, setQ] = useState('');
+  const [novo, setNovo] = useState<Draft | null>(null); const [busy, setBusy] = useState(false); const [book, setBook] = useState(false); const [list, setList] = useState(false); const [conn, setConn] = useState(false); const [q, setQ] = useState('');
   const load = useCallback(async () => { try { setRows(await api<AppRow[]>('/api/apps')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
   const loadDevs = useCallback(async () => { try { setDevs((await api<{ devices: Dev[] }>('/api/lea/devices')).devices.filter((x) => !x.revoked)); } catch { setDevs(null); } }, []);
   useEffect(() => { void load(); void loadDevs(); }, [load, loadDevs]);
@@ -225,9 +225,11 @@ export function Apps() {
       <div className="flex flex-wrap gap-2 font-mono text-xs">
         <button onClick={() => setNovo(novo ? null : { name: '', status: 'planejado' })} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon">{novo ? '✕ Cancelar' : '+ Adicionar App'}</button>
         <button onClick={() => void download()} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">⭳ Baixar para Excel (.csv)</button>
+        <button onClick={() => setConn(!conn)} aria-expanded={conn} className="px-4 py-2 rounded-lg bg-plasma/10 border border-plasma/40 text-plasma">{conn ? '▾' : '▸'} Conexões (tokens: GitHub, Supabase, Cloudflare, IAs)</button>
         <button onClick={() => setList(!list)} aria-expanded={list} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">{list ? '▾' : '▸'} Listar apps{rows ? ` (${rows.length})` : ''}</button>
         <button onClick={() => setBook(!book)} aria-expanded={book} className="px-4 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40">{book ? '▾' : '▸'} Aprendizados do bot</button>
       </div>
+      {conn && <div className="glass rounded-2xl p-4 border border-plasma/30 space-y-2"><p className="font-mono text-[11px] text-slate-400">Aqui você cola cada token uma vez. Ele vai para o cofre do bot, nunca para o registro nem para o chat. Vale para todos os apps.</p><Wizard /></div>}
       {book && <Aprendizados />}
       {novo && (
         <section className="glass rounded-2xl p-4 border border-neon/30 space-y-4" aria-label="Cadastro de app novo">
@@ -237,6 +239,7 @@ export function Apps() {
             <button disabled={busy || novo.name.trim().length < 2 || Object.keys(appErrors(novo)).length > 0} onClick={() => { setBusy(true); void save({ ...novo, name: novo.name.trim() }).then(() => { setSel(slugId(novo.name.trim())); setNovo(null); }).catch(() => undefined).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid disabled:opacity-40">Salvar e abrir o app</button>
             {Object.keys(appErrors(novo)).length > 0 && <span role="alert" className="self-center text-red-400">✕ Corrija os campos em vermelho para salvar.</span>}
           </div>
+          <p className="font-mono text-[11px] text-slate-400">Os tokens (GitHub, Supabase, Cloudflare) não entram aqui: cole-os uma vez no botão <b className="text-plasma">Conexões</b>, no topo de Meus Apps. </p>
           <p className="font-mono text-[11px] text-slate-500">Depois de salvar, abre a tela própria do app: lá você completa os dados, conecta os tokens e pede no chat para o bot criar repositório, banco e site. Cada etapa pede a sua aprovação.</p>
         </section>)}
       {err && <div role="alert" className="font-mono text-xs text-red-400">{err}</div>}
