@@ -215,3 +215,33 @@ describe('pipeline com prévia', () => {
     expect(tools['project.secrets.sync']!.validate({ repo, projectRef: REF, branch: '../x' })).toMatch(/branch/);
   });
 });
+
+describe('leitura de logs (item 7)', () => {
+  it('cloudflare.worker.logs: consulta só o Worker pedido, só erros por padrão, e mascara segredos', async () => {
+    const { tools, calls } = mk((c) => c.url.includes('/workers/observability/telemetry/query') ? { body: { success: true, result: { events: { events: [{ timestamp: 1764756000000, $metadata: { level: 'error', message: 'falhou com sk-ant-' + 'x'.repeat(30) } }] } } } } : undefined);
+    const t = tools['cloudflare.worker.logs']!;
+    expect(t.validate({ name: 'site', minutes: 2 })).toMatch(/minutes/); expect(t.validate({ name: 'Site!' })).toMatch(/name/);
+    expect(agentFor(t)).toBe('discovery');
+    const r = (await t.run({ name: 'site' }, {} as never)) as { lines: { at: string; level: string; msg: string }[] };
+    expect(r.lines[0]).toMatchObject({ at: new Date(1764756000000).toISOString(), level: 'error' }); expect(r.lines[0]!.msg).not.toContain('xxxxxxxxxx');
+    const body = calls[0]!.body; expect(body).toMatchObject({ view: 'events', limit: 50, parameters: { filterCombination: 'and' } });
+    expect(body.parameters.filters).toEqual([{ key: '$workers.scriptName', operation: 'eq', type: 'string', value: 'site' }, { key: '$metadata.level', operation: 'eq', type: 'string', value: 'error' }]);
+    expect(body.timeframe.to - body.timeframe.from).toBe(60 * 60_000);
+  });
+  it('supabase.logs: fonte só da lista, janela de até 24 h, SQL montado pelo bot (nunca vindo de fora)', async () => {
+    const urls: string[] = [];
+    const api = { logs: undefined as unknown };
+    const { SupabaseManagement } = await import('@uob/connectors');
+    const f: typeof fetch = async (u) => { urls.push(String(u)); return new Response(JSON.stringify({ result: [{ timestamp: 1764756000000000, event_message: 'GET /rest/v1/t 401' }] })); };
+    const sm = new SupabaseManagement('pat', f); api.logs = sm.logs.bind(sm);
+    const { tools } = mk(() => undefined, { supabase: async () => api as never });
+    const t = tools['supabase.logs']!; const REF = 'a'.repeat(20);
+    expect(t.validate({ projectRef: REF, source: "x'; drop" })).toMatch(/source/);
+    expect(agentFor(t)).toBe('discovery');
+    const r = (await t.run({ projectRef: REF, source: 'auth_logs', minutes: 30 }, {} as never)) as { lines: { at: string; msg: string }[] };
+    expect(r.lines).toEqual([{ at: new Date(1764756000000).toISOString(), msg: 'GET /rest/v1/t 401' }]);
+    const q = new URL(urls[0]!).searchParams;
+    expect(q.get('sql')).toMatch(/^select timestamp, event_message from logs where source = 'auth_logs' and match\(event_message/);
+    expect(Date.parse(q.get('iso_timestamp_end')!) - Date.parse(q.get('iso_timestamp_start')!)).toBe(30 * 60_000);
+  });
+});

@@ -2,7 +2,7 @@ import { BROWSER_SOURCE, OPS_CHECK_SOURCE, RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
 import { APP_STATUS, DB_PROVIDERS, type AppRecord, type AppStatus, type DbProvider } from '@uob/contracts';
 import { redact, rootOk, validateLeaJob, type LeaJob } from '@uob/security';
-import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, putGithubSecret, workersUrl, OpsCheck, OPS_CHECK_FILE, checkProblems, jobTag } from '@uob/connectors';
+import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, putGithubSecret, workersUrl, OpsCheck, OPS_CHECK_FILE, checkProblems, jobTag, SUPABASE_LOG_SOURCES, type SupabaseLogSource, logTime } from '@uob/connectors';
 
 /** Portas para credenciais: o motor nunca vê tokens; cada ferramenta pede só o que precisa, decifrado em memória. */
 export interface Ports {
@@ -170,6 +170,7 @@ export function parseFix(text: string): { summary: string; files: { path: string
   const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
   try { const j = JSON.parse(text.slice(a, b + 1)) as { summary?: unknown; files?: unknown }; if (!Array.isArray(j.files)) return null; return { summary: String(j.summary ?? '').slice(0, 200), files: (j.files as { path?: unknown; content?: unknown }[]).map((f) => ({ path: String(f?.path ?? ''), content: typeof f?.content === 'string' ? f.content : '' })) }; } catch { return null; }
 }
+const badMinutes = (m: unknown) => (m === undefined || (Number.isInteger(Number(m)) && Number(m) >= 5 && Number(m) <= 1440) ? null : 'minutes: de 5 a 1440');
 const checkTag = (key: string, n: number) => `${jobTag(key).slice(0, 50)}-${n}`;
 const fixBudget = (p: Record<string, unknown>) => (p.autofix === undefined ? 2 : Number(p.autofix));
 
@@ -624,6 +625,31 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
         try { const have = ((await cf(`/accounts/${await cfAcc()}/workers/scripts/${p.name}/secrets`)) as { name: string }[]).map((x) => x.name); return ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'].every((n) => have.includes(n)) ? { state: 'done', result: { worker: String(p.name), secrets: have.filter((n) => n.startsWith('SUPABASE_')), confirmed: true } } : { state: 'absent' }; } catch { return { state: 'absent' }; }
       },
       verify: async (_p, r) => ((r as { secrets?: string[] }).secrets ?? []).includes('SUPABASE_URL') }),
+
+    /* ── Leitura de logs (diagnóstico antes de corrigir): só leitura, mensagens mascaradas ── */
+    T({ id: 'cloudflare.worker.logs', label: 'Ler os logs do Worker publicado (erros recentes)', kind: 'logs.read', provider: 'cloudflare', environment: 'production', params: 'name (nome do Worker), minutes? (5 a 1440; padrão 60), errorsOnly? (padrão true)',
+      validate: (p) => first(WORKER_NAME.test(String(p.name ?? '')) ? null : 'name inválido (minúsculas, números e hífen)', badMinutes(p.minutes), p.errorsOnly === undefined || typeof p.errorsOnly === 'boolean' ? null : 'errorsOnly: true/false'),
+      resource: (p) => `logs do Worker ${p.name} (${p.minutes ?? 60} min)`,
+      run: async (p) => {
+        const to = Date.now(); const from = to - Number(p.minutes ?? 60) * 60_000;
+        const filters = [{ key: '$workers.scriptName', operation: 'eq', type: 'string', value: String(p.name) }, ...(p.errorsOnly === false ? [] : [{ key: '$metadata.level', operation: 'eq', type: 'string', value: 'error' }])];
+        let res: { events?: { events?: Record<string, any>[] } };
+        try { res = await cf(`/accounts/${await cfAcc()}/workers/observability/telemetry/query`, { method: 'POST', body: JSON.stringify({ queryId: `uob-logs-${to}`, timeframe: { from, to }, view: 'events', limit: 50, parameters: { filterCombination: 'and', filters } }) }); }
+        catch (e) { throw new Error(`${(e as Error).message}. Se for permissão: o token da Cloudflare precisa ler os logs dos Workers (Workers Observability). Os logs só existem com [observability] ligado no wrangler.toml (a pipeline do bot já liga).`); }
+        const lines = (res.events?.events ?? []).slice(0, 50).map((e) => ({ at: logTime(e.timestamp), level: String(e.$metadata?.level ?? ''), msg: redact(String(e.$metadata?.message ?? e.$metadata?.error ?? e.source?.message ?? '')).slice(0, 300) }));
+        return { worker: String(p.name), minutes: Number(p.minutes ?? 60), count: lines.length, lines };
+      },
+      verify: async (_p, r) => Array.isArray((r as { lines?: unknown }).lines) }),
+
+    T({ id: 'supabase.logs', label: 'Ler os logs do projeto Supabase (API, banco, login ou funções)', kind: 'logs.read', provider: 'supabase', environment: 'production', params: `projectRef, source? (${SUPABASE_LOG_SOURCES.join('|')}; padrão edge_logs = chamadas da API), minutes? (5 a 1440; padrão 60), errorsOnly? (padrão true)`,
+      validate: (p) => first(SB_REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido', p.source === undefined || SUPABASE_LOG_SOURCES.includes(p.source as SupabaseLogSource) ? null : `source: ${SUPABASE_LOG_SOURCES.join(', ')}`, badMinutes(p.minutes), p.errorsOnly === undefined || typeof p.errorsOnly === 'boolean' ? null : 'errorsOnly: true/false'),
+      resource: (p) => `logs ${p.source ?? 'edge_logs'} do projeto ${p.projectRef} (${p.minutes ?? 60} min)`,
+      run: async (p) => {
+        const ref = String(p.projectRef); const source = (p.source ?? 'edge_logs') as SupabaseLogSource;
+        const lines = await (await ports.supabase(ref)).logs(ref, source, Number(p.minutes ?? 60), p.errorsOnly !== false);
+        return { projectRef: ref, source, count: lines.length, lines };
+      },
+      verify: async (_p, r) => Array.isArray((r as { lines?: unknown }).lines) }),
 
     /* ── Cloudflare: leitura ── */
     T({ id: 'cloudflare.workers.list', label: 'Listar Workers da conta', kind: 'read', provider: 'cloudflare', environment: 'production', params: '—', validate: () => null, resource: () => 'workers',

@@ -1,4 +1,5 @@
 import type { SupabaseAccount, SupabaseProjectInfo } from '@uob/contracts';
+import { redact } from '@uob/security';
 export * from './migrator';
 export * from './verify';
 export * from './publish';
@@ -37,6 +38,10 @@ export async function safeOrganizations(api: { organizations(): Promise<{ id: st
 }
 
 /** Cliente mínimo da Supabase Management API. O token só existe dentro do backend. */
+export const SUPABASE_LOG_SOURCES = ['edge_logs', 'postgres_logs', 'auth_logs', 'function_logs'] as const;
+export type SupabaseLogSource = (typeof SUPABASE_LOG_SOURCES)[number];
+/** Timestamps de log vêm em microssegundos (número) ou texto; devolve ISO. */
+export const logTime = (t: unknown) => { const n = Number(t); if (Number.isFinite(n) && n > 0) return new Date(n > 1e14 ? n / 1000 : n > 1e11 ? n : n * 1000).toISOString(); const d = Date.parse(String(t)); return Number.isFinite(d) ? new Date(d).toISOString() : String(t ?? '').slice(0, 40); };
 export class SupabaseManagement {
   private fetcher: typeof fetch;
   constructor(private token: string, fetcher: typeof fetch = fetch) {
@@ -75,6 +80,22 @@ export class SupabaseManagement {
     return { url: `https://${ref}.supabase.co`, publishable, secret: pick('secret', 'service_role') };
   }
   /** Configuração de login (Auth) do projeto: só os campos de URL que o bot usa. */
+  /** Logs do projeto (endpoint "logs", ClickHouse; tabela única `logs`, até 24 h). Só fontes da lista; nunca SQL vindo de fora. */
+  async logs(ref: string, source: SupabaseLogSource, minutes: number, errorsOnly: boolean): Promise<{ at: string; msg: string }[]> {
+    if (!SUPABASE_LOG_SOURCES.includes(source)) throw new Error('fonte de log inválida');
+    const end = new Date(); const start = new Date(end.getTime() - Math.min(Math.max(minutes, 5), 1440) * 60_000);
+    const errs = !errorsOnly ? '' : source === 'edge_logs' ? " and match(log_attributes['response.status_code'], '^[45]')" : " and match(event_message, '(?i)error|fatal|panic|denied|failed')";
+    let last = '';
+    for (const col of ['source', 'source_name']) { // a documentação atual usa `source`; o aviso de migração citou `source_name`
+      const q = new URLSearchParams({ sql: `select timestamp, event_message from logs where ${col} = '${source}'${errs} order by timestamp desc limit 50`, iso_timestamp_start: start.toISOString(), iso_timestamp_end: end.toISOString() });
+      const r = await this.fetcher(`${SUPABASE_API}/v1/projects/${encodeURIComponent(ref)}/analytics/endpoints/logs?${q}`, { headers: { authorization: `Bearer ${this.token}`, 'user-agent': 'uob-bot/1.0', accept: 'application/json' } });
+      if (r.status === 401 || r.status === 403) throw await denied(r);
+      const j = (await r.json().catch(() => ({}))) as { result?: { timestamp?: unknown; event_message?: unknown }[]; error?: unknown };
+      if (r.ok && !j.error) return (j.result ?? []).slice(0, 50).map((x) => ({ at: logTime(x.timestamp), msg: redact(String(x.event_message ?? '')).slice(0, 300) }));
+      last = `Supabase ${r.status}: ${redact(JSON.stringify(j.error ?? '')).slice(0, 160)}`;
+    }
+    throw new Error(`Não consegui ler os logs (${last}).`);
+  }
   authConfig(ref: string) { return this.get<{ site_url?: string | null; uri_allow_list?: string | null }>(`/v1/projects/${encodeURIComponent(ref)}/config/auth`); }
   /** PATCH /v1/projects/{ref}/config/auth (token precisa de auth_config_write). `uri_allow_list` é texto separado por vírgula. */
   async setAuthUrls(ref: string, siteUrl: string, allow: string[]): Promise<void> {
