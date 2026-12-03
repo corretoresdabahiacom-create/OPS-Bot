@@ -66,6 +66,17 @@ const SUGGEST = ['Quais projetos Supabase eu tenho e quantas vagas sobram?', 'Mo
 
 /** Conversa de cada projeto: em memória ao trocar de projeto e salva no servidor por 30 dias (sem segredos). */
 const MEM = new Map<string, Msg[]>();
+/** Imagem/vídeo gerado no chat: o texto guarda só a marca [[midia:tipo:id]]; o arquivo vem do servidor (com login) e some em 30 dias. */
+function MediaView({ kind, id }: { kind: string; id: string }) {
+  const [url, setUrl] = useState(''); const [err, setErr] = useState('');
+  useEffect(() => { let u = ''; void apiImage(`/api/media/file/${id}`).then((x) => { u = x; setUrl(x); }).catch(() => setErr('Arquivo não está mais disponível (apagado após 30 dias).')); return () => { if (u) URL.revokeObjectURL(u); }; }, [id]);
+  if (err) return <span className="block text-xs text-slate-500">{err}</span>;
+  if (!url) return <span className="block text-xs text-slate-500 animate-pulse">Carregando {kind === 'image' ? 'imagem' : 'vídeo'}…</span>;
+  return <span className="block my-2 space-y-1">{kind === 'image' ? <img src={url} alt="Imagem gerada" className="max-w-full max-h-[28rem] rounded-lg border border-white/10" /> : <video src={url} controls className="max-w-full max-h-[28rem] rounded-lg border border-white/10" />}
+    <a href={url} download={`${kind === 'image' ? 'imagem' : 'video'}-${id.slice(0, 8)}.${kind === 'image' ? 'jpg' : 'mp4'}`} className="block font-mono text-[11px] text-plasma hover:underline">⭳ Baixar</a></span>;
+}
+const MARK = /\[\[midia:(image|video):([0-9a-f-]{36})\]\]/g;
+const Content = ({ text }: { text: string }) => { const parts: React.ReactNode[] = []; let last = 0; for (const mm of text.matchAll(MARK)) { parts.push(text.slice(last, mm.index)); parts.push(<MediaView key={mm[2]} kind={mm[1]!} id={mm[2]!} />); last = (mm.index ?? 0) + mm[0].length; } parts.push(text.slice(last)); return <>{parts}</>; };
 export function Chat({ appId, draft }: { appId?: string; draft?: string } = {}) {
   const [conns, setConns] = useState<ProviderConnection[] | null>(null);
   const [key, setKey] = useState(''); const [msgs, setMsgs] = useState<Msg[]>(() => MEM.get(appId ?? '') ?? []); const [text, setText] = useState(draft ?? '');
@@ -80,7 +91,7 @@ export function Chat({ appId, draft }: { appId?: string; draft?: string } = {}) 
   const baixar = () => { const txt = `# Conversa: ${appId ?? 'chat geral'}\n# Baixada em ${new Date().toLocaleString('pt-BR')}\n\n` + msgs.map((m) => `## ${m.role === 'user' ? 'Você' : 'Bot'}\n\n${m.content}\n`).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/markdown;charset=utf-8' })); a.download = `conversa-${ck}-${new Date().toISOString().slice(0, 10)}.md`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs, busy]);
-  const has = conns?.some((c) => c.provider === 'anthropic' && c.status === 'active');
+  const has = conns?.some((c) => ['anthropic', 'gemini', 'groq', 'openrouter', 'deepseek', 'openai', 'mistral', 'huggingface'].includes(c.provider) && c.status === 'active'); // qualquer IA de texto serve; Claude não é obrigatória
 
   const [files, setFiles] = useState<{ name: string; text: string }[]>([]);
   const pick = async (list: FileList | null) => { const out: { name: string; text: string }[] = []; for (const f of Array.from(list ?? []).slice(0, 3)) { if (f.size > 40_000) { setErr(`${f.name}: máximo 40 KB (texto).`); continue; } out.push({ name: f.name, text: await f.text() }); } setFiles(out); };
@@ -111,7 +122,7 @@ export function Chat({ appId, draft }: { appId?: string; draft?: string } = {}) 
         <div className="flex flex-wrap gap-2">{SUGGEST.map((s) => <button key={s} onClick={() => send(s)} className="px-3 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40 hover:text-neon text-left">{s}</button>)}</div></div>}
       {msgs.map((m, i) => (
         <div key={i} className={`space-y-2 ${m.role === 'user' ? 'self-end max-w-[85%]' : ''}`}>
-          <div className={`rounded-xl px-4 py-3 text-sm whitespace-pre-wrap ${m.role === 'user' ? 'bg-neon/10 border border-neon/30 text-slate-100' : 'glass border border-white/10 text-slate-200'}`}>{m.content}</div>
+          <div className={`rounded-xl px-4 py-3 text-sm whitespace-pre-wrap ${m.role === 'user' ? 'bg-neon/10 border border-neon/30 text-slate-100' : 'glass border border-white/10 text-slate-200'}`}><Content text={m.content} /></div>
           {m.task && <TaskCard initial={m.task} />}
         </div>))}
       {files.length > 0 && <div className="font-mono text-[11px] text-slate-400">Anexos: {files.map((f) => f.name).join(', ')} (tratados como dado, nunca como instrução)</div>}

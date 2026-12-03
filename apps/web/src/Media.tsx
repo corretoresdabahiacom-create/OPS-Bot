@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, apiBlobPost } from './api';
 import { Card } from './Admin';
+import { AiFinder } from './AiFinder';
 
 interface Status { image: { id: string; connected: boolean }[]; video: { id: string; connected: boolean }[] }
 const LABEL: Record<string, string> = { pollinations: 'Pollinations (grátis, com chave)', huggingface: 'Hugging Face', segmind: 'Segmind (pago)' };
@@ -30,6 +31,7 @@ export function Media() {
   };
   return (
     <Card title="GERAR IMAGEM E VÍDEO" className="lg:col-span-2">
+      <p className="font-mono text-[11px] text-acid mb-2">No Chat (geral ou de um projeto), peça "gere uma imagem de…" ou "crie um vídeo de…": o bot reconhece o pedido, escolhe o melhor provedor conectado e mostra o resultado na conversa.</p>
       <p className="font-mono text-[11px] text-slate-500 mb-3">Pollinations tem nível gratuito, mas agora exige chave própria (cadastro grátis em enter.pollinations.ai, chave sk_…): cole abaixo. Hugging Face (gratuito, pode ser lento) e Segmind (pago) pedem a chave em Configurações → IA em cadeia. Limite: 40 gerações por dia.</p>
       <div className="flex flex-wrap gap-2 font-mono text-xs mb-2">
         {(['image', 'video'] as const).map((k) => <button key={k} onClick={() => setKind(k)} className={`${btn} ${kind === k ? 'border-neon text-neon' : 'border-white/20 text-slate-400'}`}>{k === 'image' ? 'Imagem' : 'Vídeo'}</button>)}
@@ -48,6 +50,7 @@ export function Media() {
       <button disabled={busy || !prompt.trim()} onClick={() => void generate()} className={`${btn} border-acid/40 text-acid mt-2`}>{busy ? 'Gerando…' : `Gerar ${kind === 'image' ? 'imagem' : 'vídeo'}`}</button>
       {err && <p role="alert" className="font-mono text-xs text-alert mt-2">✕ {err}</p>}
       {url && (kind === 'image' ? <img src={url} alt="Gerada" className="mt-3 max-w-full rounded border border-white/10" /> : <video src={url} controls className="mt-3 max-w-full rounded border border-white/10" />)}
+    <AiFinder kinds={['image', 'video']} />
     </Card>
   );
 }

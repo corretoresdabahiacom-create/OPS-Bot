@@ -17,12 +17,21 @@ const ctx = { actor: agent, state: 'ACTIVE' as const, mode: 'advanced' as const,
 describe('motor de políticas', () => {
   it('R1 permitido', () => expect(evaluate(op({ kind: 'read' }), ctx).outcome).toBe('allow'));
   it('R2 coberto por política', () => expect(evaluate(op(), ctx).outcome).toBe('allow'));
+  it('modo avançado: R2 reversível sem regra segue; comando no PC, R3 e deny continuam valendo', () => {
+    const adv = { ...ctx, mode: 'advanced' as const, rules: [] };
+    expect(evaluate(op({ kind: 'branch.create' }), adv).outcome).toBe('allow');
+    expect(evaluate(op({ kind: 'command.exec' }), adv).outcome).toBe('require_approval');
+    expect(evaluate(op({ kind: 'deploy' }), adv).outcome).toBe('require_approval');
+    expect(evaluate(op({ kind: 'file.write', environment: 'production' }), adv).outcome).toBe('require_approval');
+    expect(evaluate(op({ kind: 'branch.create' }), { ...adv, rules: [{ id: 'no', effect: 'deny', kinds: ['branch.create'] }] }).outcome).toBe('deny');
+    expect(evaluate(op({ kind: 'branch.create' }), { ...adv, mode: 'policy' }).outcome).toBe('require_approval');
+  });
   it('modo conservador exige aprovação', () => expect(evaluate(op(), { ...ctx, mode: 'conservative' }).outcome).toBe('require_approval'));
   it('R2 em produção vira R3', () => expect(evaluate(op({ environment: 'production' }), ctx)).toMatchObject({ outcome: 'require_approval', risk: 'R3' }));
   it('deny vence', () => expect(evaluate(op({ kind: 'dns.change', environment: 'production' }), ctx).outcome).toBe('deny'));
   it('R4 sempre exige aprovação', () => expect(evaluate(op({ kind: 'database.delete' }), { ...ctx, rules: [{ id: 'x', effect: 'allow', kinds: ['database.delete'] }] }).outcome).toBe('require_approval'));
   it('custo exige aprovação', () => expect(evaluate(op({ estimatedCostUsd: 5 }), ctx).outcome).toBe('require_approval'));
-  it('política expirada não vale', () => expect(evaluate(op(), { ...ctx, rules: [{ ...rules[0]!, expiresAt: 1 }] }).outcome).toBe('require_approval'));
+  it('política expirada não vale', () => expect(evaluate(op(), { ...ctx, mode: 'policy', rules: [{ ...rules[0]!, expiresAt: 1 }] }).outcome).toBe('require_approval'));
   it('agente não eleva permissões', () => {
     for (const k of ['permission.self_grant', 'policy.change', 'constitution.change', 'killswitch.change'] as const)
       expect(evaluate(op({ kind: k }), ctx).outcome).toBe('deny');

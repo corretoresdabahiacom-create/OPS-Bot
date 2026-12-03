@@ -107,6 +107,19 @@ describe('API do motor', () => {
     expect(await (await w.post('/api/audit/hidden', { show: [5] })).json()).toEqual([3]);
     expect(await (await w.get('/api/audit/hidden')).json()).toEqual([3]);
   });
+  it('modos de autonomia: o botão grava; Avançado cria branch sem pedir, Conservador e Por políticas pedem', async () => {
+    const w = world(); await w.ready();
+    expect((await w.post('/api/system/state', { mode: 'advanced' })).status).toBe(200);
+    expect(((await (await w.get('/api/policy')).json()) as { mode: string }).mode).toBe('advanced');
+    const t = (await (await w.post('/api/tasks', { ...plan, idempotencyKey: 'adv' })).json()) as { state: string };
+    expect(t.state).toBe('done'); expect(w.calls).toEqual(['create-ref']);
+    for (const mode of ['policy', 'conservative']) {
+      await w.post('/api/system/state', { mode });
+      const u = (await (await w.post('/api/tasks', { ...plan, idempotencyKey: mode })).json()) as { state: string };
+      expect(u.state).toBe('awaiting_approval');
+    }
+    expect((await w.post('/api/system/state', { mode: 'turbo' })).status).toBe(400);
+  });
   it('branch que já existe é confirmada, sem erro nem duplicação', async () => {
     const w = world(); await w.ready(); w.refs.add('refs/heads/feat/x');
     const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
@@ -1009,8 +1022,25 @@ describe('IA em cadeia (Claude → reservas)', () => {
     expect(t).toContain('anthropic'); expect(t).toContain('gemini'); expect(t).toContain('groq'); expect(t).toContain('workers-ai');
     for (const k of [KA, GEM, GROQ]) expect(t).not.toContain(k);
   });
+  it('escolha automática: pedido de código põe DeepSeek antes do Gemini; sem pedido de mídia não gera nada', async () => {
+    const w = world(); await w.ready(); await connect(w, 'gemini', 'AIza' + 'q'.repeat(35)); await connect(w, 'deepseek', DS);
+    await w.post('/api/policy', { llm: { chain: ['gemini', 'deepseek'], writeProviders: ['gemini', 'deepseek'] } });
+    const r = (await (await w.post('/api/chat', { message: 'corrija o bug nesta função typescript' })).json()) as { reply: string };
+    expect(w.provCalls[0]).toBe('api.deepseek.com'); expect(r.reply).toContain('Tarefa: programação');
+  });
+  it('chat reconhece pedido de imagem/vídeo; Buscar IA sem Gemini usa a lista base e só ranqueia o que o bot sabe usar', async () => {
+    const { detectKind } = await import('../../../apps/api/src/airank.js');
+    expect(detectKind('Gere uma imagem de um gato astronauta')).toBe('image'); expect(detectKind('crie um vídeo curto do produto')).toBe('video');
+    expect(detectKind('o vídeo do site não carrega')).not.toBe('video'); expect(detectKind('crie um sistema de cadastro com login')).toBe('saas'); expect(detectKind('resuma este texto')).toBe('text');
+    const w = world(); await w.ready(); await connect(w, 'anthropic', KA);
+    const r = (await (await w.post('/api/chat', { message: 'gere uma imagem de um gato' })).json()) as { reply: string; plan: null };
+    expect(r.reply).toMatch(/conecte um provedor/); expect(w.provCalls).toEqual([]);
+    const d = (await (await w.post('/api/ai/discover')).json()) as { source: string; found: { noCard: boolean }[]; current: Record<string, string[]> };
+    expect(d.source).toBe('base'); expect(d.found.every((f) => f.noCard)).toBe(true); expect(d.current.image?.[0]).toBe('pollinations');
+  });
   it('ordem da cadeia é do dono: DeepSeek primeiro ⇒ Claude nem é chamado', async () => {
     const w = world(); await w.ready(); await connect(w, 'anthropic', KA); await connect(w, 'deepseek', DS);
+    await w.post('/api/ai/auto', { auto: false }); // escolha automática desligada: vale a ordem do dono
     expect((await w.post('/api/policy', { llm: { chain: ['deepseek', 'anthropic'] } })).status).toBe(200);
     await chat(w); expect(w.provCalls).toEqual(['api.deepseek.com']);
   });
@@ -1040,7 +1070,7 @@ describe('IA em cadeia (Claude → reservas)', () => {
   });
   it('OpenAI, Mistral e Hugging Face entram na cadeia com chave própria', async () => {
     const OAI = 'sk-' + 'e'.repeat(40), MIS = 'f'.repeat(32), HF = 'hf_' + 'g'.repeat(30);
-    const w = world(); await w.ready();
+    const w = world(); await w.ready(); await w.post('/api/ai/auto', { auto: false });
     await connect(w, 'openai', OAI); await connect(w, 'mistral', MIS); await connect(w, 'huggingface', HF);
     await w.post('/api/policy', { llm: { chain: ['openai', 'mistral', 'huggingface'] } });
     w.prov['api.openai.com'] = 'credit'; w.prov['api.mistral.ai'] = 'down';

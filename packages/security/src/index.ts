@@ -23,6 +23,8 @@ export const SOVEREIGN_KINDS: OperationKind[] = ['policy.change', 'constitution.
 const SOVEREIGN = SOVEREIGN_KINDS;
 const R1: OperationKind[] = ['read', 'analyze', 'logs.read'];
 const R2: OperationKind[] = ['file.write', 'code.change', 'deps.install', 'branch.create', 'test.run', 'migration.create', 'command.exec'];
+/** No modo avançado, estes R2 ainda pedem aprovação (mexem no seu PC ou baixam código de terceiros). */
+export const ADVANCED_ASK: OperationKind[] = ['command.exec', 'deps.install'];
 const R3: OperationKind[] = ['dns.change', 'secret.write', 'config.prod', 'migration.apply', 'permission.change', 'deploy'];
 
 export function classify(op: Operation): RiskLevel {
@@ -80,6 +82,8 @@ export function evaluate(op: Operation, ctx: EvalContext): Decision {
   // 6. R1 permitido conforme permissões já concedidas.
   if (risk === 'R1') return { outcome: 'allow', risk, reason: 'R1: leitura/análise.' };
   if (ctx.mode === 'conservative') return { outcome: 'require_approval', risk, reason: 'Modo conservador: toda alteração exige aprovação.' };
+  // Avançado: alterações R2 reversíveis fora de produção (branch, arquivos na branch, PR, testes) seguem sem pedir; comandos no PC e instalar dependências continuam pedindo. R3/R4 sempre pedem.
+  if (ctx.mode === 'advanced' && risk === 'R2' && !ADVANCED_ASK.includes(op.kind)) return { outcome: 'allow', risk, reason: 'Modo avançado: alteração reversível (R2) liberada.' };
   const allow = ctx.rules.find((r) => r.effect === 'allow' && matches(r, op, now));
   if (allow) return { outcome: 'allow', risk, reason: `Coberta pela política ${allow.id}.` };
   return { outcome: 'require_approval', risk, reason: `${risk}: sem política aplicável.` };

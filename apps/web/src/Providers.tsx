@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
 import { Card } from './Admin';
+import { AiFinder } from './AiFinder';
 
 interface Status { chain: string[]; writeProviders: string[]; models: Record<string, string>; providers: { id: string; connected: boolean; inChain: boolean; pausedUntil: number }[]; last: { provider: string; at: number; attempts: string[] } | null }
 const LABEL: Record<string, string> = { anthropic: 'Claude (Anthropic)', gemini: 'Google Gemini', 'workers-ai': 'Cloudflare Workers AI', groq: 'Groq', openrouter: 'OpenRouter', deepseek: 'DeepSeek', openai: 'OpenAI (ChatGPT)', mistral: 'Mistral', huggingface: 'Hugging Face', pollinations: 'Pollinations (gratuito)' };
@@ -25,7 +26,7 @@ export function Providers() {
   const writes = (id: string, on: boolean) => save({ writeProviders: on ? [...s.writeProviders, id] : s.writeProviders.filter((x) => x !== id) }, on ? 'Escrita liberada (ainda exige sua aprovação).' : 'Escrita bloqueada para este provedor.');
   const order = [...s.chain, ...s.providers.map((p) => p.id).filter((id) => !s.chain.includes(id))];
   return (
-    <Card title="IA EM CADEIA · CLAUDE PRIMEIRO, RESERVAS EM SEGUIDA" className="lg:col-span-2">
+    <Card title="IA EM CADEIA · A MELHOR PARA CADA TAREFA" className="lg:col-span-2">
       <p className="font-mono text-[11px] text-slate-500 mb-3">Se o Claude ficar sem crédito ou limite, o bot tenta o próximo da lista automaticamente. Chaves entram só aqui (nunca no chat), são cifradas e não voltam ao navegador. Camadas gratuitas podem usar suas mensagens para treino; segredos são removidos antes do envio. Provedores sem a marca “escrita” só propõem leitura.</p>
       {s.last && <p className="font-mono text-[11px] text-slate-400 mb-3">Último a responder: <b className="text-neon">{LABEL[s.last.provider] ?? s.last.provider}</b> · {new Date(s.last.at).toLocaleString('pt-BR')}</p>}
       <ul className="space-y-3">{order.map((id, i) => { const p = s.providers.find((x) => x.id === id)!; const on = s.chain.includes(id); const paused = p.pausedUntil > Date.now();
@@ -48,6 +49,7 @@ export function Providers() {
             {id !== 'anthropic' && <label className="flex items-center gap-2 mt-2 text-slate-400">Modelo<input defaultValue={s.models[id]} onBlur={(e) => e.target.value !== s.models[id] && void save({ models: { [id]: e.target.value.trim() } }, 'Modelo atualizado.')} className="flex-1" /></label>}
           </li>); })}</ul>
       {msg && <p role="status" className={`mt-3 font-mono text-xs ${msg.ok ? 'text-acid' : 'text-alert'}`}>{msg.ok ? '✓' : '✕'} {msg.t}</p>}
+    <AiFinder kinds={['text', 'code', 'saas']} />
     </Card>
   );
 }

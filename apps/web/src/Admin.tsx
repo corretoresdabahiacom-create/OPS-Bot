@@ -111,7 +111,7 @@ export function Approvals() {
   );
 }
 
-const STATES: [St, string, string][] = [['ACTIVE', 'Ativar', 'border-acid/50 text-acid'], ['PAUSED', 'Pausar', 'border-warn/50 text-warn'], ['DISABLED', 'Desativar', 'border-alert/50 text-alert'], ['EMERGENCY_LOCKDOWN', 'Lockdown', 'border-alert text-white bg-alert/20']];
+const STATES: [St, string, string][] = [['ACTIVE', 'Ativar', 'border-acid text-acid bg-acid/15'], ['PAUSED', 'Pausar', 'border-warn text-warn bg-warn/15'], ['DISABLED', 'Desativar', 'border-alert text-alert bg-alert/10'], ['EMERGENCY_LOCKDOWN', 'Lockdown', 'border-alert text-alert bg-alert/25']];
 const EXPLAIN: Record<St, string> = {
   ACTIVE: 'Operação autorizada.', PAUSED: 'Nenhuma tarefa ou operação autônoma nova; você ainda administra à mão.',
   DISABLED: 'Tudo bloqueado, inclusive o uso de credenciais do cofre; execuções suspensas.', EMERGENCY_LOCKDOWN: 'Bloqueio imediato e total: credenciais isoladas, execuções suspensas, LEA recusa tudo.',
@@ -133,7 +133,7 @@ export function Sovereign({ onChanged }: { onChanged: (s: string) => void }) {
           <div><div className="font-mono text-xs text-slate-500">ESTADO ATUAL</div><div className={`font-display text-2xl ${STATE_COLOR[d.state]}`}>{STATE_LABEL[d.state]}</div><p className="text-xs text-slate-400 mt-2 max-w-sm">{EXPLAIN[d.state]}</p></div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {STATES.map(([s, l, c]) => <button key={s} disabled={s === d.state} onClick={() => setPending(s)} className={`py-3 rounded-lg border font-display text-xs tracking-widest disabled:opacity-30 hover:brightness-125 ${c}`}>{l}</button>)}
+          {STATES.map(([s, l, c]) => <button key={s} disabled={s === d.state} onClick={() => setPending(s)} className={`py-3 rounded-lg border-2 font-display text-xs font-bold tracking-widest hover:brightness-110 disabled:cursor-default ${s === d.state ? 'border-white/10 text-slate-400 bg-transparent' : c}`}>{l}{s === d.state && <span className="block font-mono text-[10px] font-normal tracking-normal mt-0.5">● atual</span>}</button>)}
         </div>
         {pending && (
           <div role="alertdialog" aria-label="Confirmar mudança de estado" className="mt-4 rounded-xl border border-warn/50 bg-warn/5 p-4 font-mono text-xs space-y-3">
@@ -165,20 +165,27 @@ export function Sovereign({ onChanged }: { onChanged: (s: string) => void }) {
   );
 }
 
+const MODES: [string, string, string][] = [
+  ['conservative', 'Conservador', 'Toda alteração pede sua aprovação. Só leituras rodam sozinhas. Mais seguro; recomendado para começar.'],
+  ['advanced', 'Avançado', 'Alterações reversíveis fora de produção (criar branch, gravar arquivos na branch, abrir PR, rodar testes) seguem sem perguntar. Comandos no seu PC, instalar pacotes, deploy, chaves e banco continuam pedindo.'],
+  ['policy', 'Por políticas', 'Só segue sem perguntar o que você liberar nas "Regras de política (JSON)" abaixo. Sem regras, funciona como o Conservador.'],
+];
 interface Policy { mode: string; rules: unknown[]; disabledTools: string[]; llm: { enabled: boolean; model: string; dailyCap: number; monthlyTokenCap: number }; models: string[] }
 export function Settings() {
   const [p, setP] = useState<Policy | null>(null); const [tools, setTools] = useState<{ id: string; label: string; kind: string }[]>([]); const [rules, setRules] = useState('[]'); const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null); const [err, setErr] = useState('');
   const load = useCallback(async () => { try { const [a, b] = await Promise.all([api<Policy>('/api/policy'), api<{ id: string; label: string; kind: string }[]>('/api/tools')]); setP(a); setTools(b); setRules(JSON.stringify(a.rules, null, 2)); } catch (e) { setErr((e as Error).message); } }, []);
   useEffect(() => { void load(); }, [load]);
   const save = async (body: unknown, ok: string) => { setMsg(null); try { await api('/api/policy', 'POST', body); setMsg({ ok: true, t: ok }); await load(); } catch (e) { setMsg({ ok: false, t: (e as Error).message }); } };
-  const mode = async (m: string) => { try { await api('/api/system/state', 'POST', { mode: m }); setMsg({ ok: true, t: 'Modo atualizado.' }); await load(); } catch (e) { setMsg({ ok: false, t: (e as Error).message }); } };
+  const mode = async (m: string) => { setMsg(null); try { await api('/api/system/state', 'POST', { mode: m }); await load(); setMsg({ ok: true, t: `Modo alterado para ${MODES.find((x) => x[0] === m)?.[1]}. Vale para as próximas etapas.` }); } catch (e) { setMsg({ ok: false, t: (e as Error).message }); } };
   if (!p) return <Loading err={err} />;
   const off = new Set(p.disabledTools);
   return (
     <div className="grid lg:grid-cols-2 gap-5 max-w-6xl">
-      <Card title="AUTONOMIA">
-        <div className="flex gap-2 font-mono text-xs flex-wrap">{['conservative', 'advanced', 'policy'].map((m) => <button key={m} onClick={() => mode(m)} className={`px-3 py-2 rounded border ${p.mode === m ? 'border-plasma text-plasma bg-plasma/10' : 'border-white/10 text-slate-500'}`}>{{ conservative: 'Conservador', advanced: 'Avançado', policy: 'Por políticas' }[m]}</button>)}</div>
-        <p className="font-mono text-[11px] text-slate-500 mt-3">Conservador: toda alteração pede sua aprovação. Avançado/Por políticas: só o que as regras abaixo permitirem dispensa aprovação; R3/R4 sempre pedem. Só você altera isto; o bot apenas recomenda.</p>
+      <Card title="AUTONOMIA · QUANTO O BOT FAZ SEM PERGUNTAR">
+        <div className="grid gap-2 font-mono text-xs" role="radiogroup" aria-label="Modo de autonomia">{MODES.map(([m, l, d]) => <button key={m} role="radio" aria-checked={p.mode === m} onClick={() => p.mode !== m && void mode(m)} className={`text-left rounded-lg border-2 p-3 ${p.mode === m ? 'border-plasma bg-plasma/10' : 'border-white/10 hover:border-plasma/50'}`}>
+          <div className={`font-bold ${p.mode === m ? 'text-plasma' : 'text-slate-200'}`}>{p.mode === m ? '◉' : '○'} {l}{p.mode === m && <span className="ml-2 font-normal text-[10px]">ATIVO</span>}</div>
+          <div className="text-[11px] text-slate-400 mt-1">{d}</div></button>)}</div>
+        <p className="font-mono text-[11px] text-slate-500 mt-3">Em todos os modos: deploy, chaves, DNS, banco em produção e o kill switch sempre pedem sua aprovação, e nada roda com o sistema pausado.</p>
       </Card>
       <Card title="CLAUDE API · LIMITES">
         <div className="font-mono text-xs space-y-3">
