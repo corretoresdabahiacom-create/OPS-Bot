@@ -20,7 +20,7 @@ Base: `https://ops-bot.corretoresdabahia-com.workers.dev`. JSON. Erros: `{ "erro
 | Painel | `GET /api/overview`, `/api/system/state` (GET/POST), `/api/system/store*`, `POST /api/system/reconcile`, `GET /api/watchdog`, `GET /api/agents` |
 | Conexões | `GET /api/connections`, `POST/DELETE /api/connections/:provider[/:id]` (github, cloudflare, anthropic, gemini, groq, openrouter, deepseek, openai, mistral, huggingface, segmind, pollinations) |
 | Supabase | `GET/POST /api/supabase/accounts`, `/api/supabase/accounts/:id[/projects\|refresh\|migrations]`, `GET /api/supabase/suggest`, `POST /api/supabase/projects`, `GET/POST /api/bindings` |
-| Chat e tarefas | `POST /api/chat`, `GET/POST /api/tasks`, `GET /api/tasks/:id` e ações (aprovar, rejeitar, cancelar, retomar, `accept`), `GET /api/tools`, `GET /api/evidence/:key` |
+| Chat e tarefas | `POST /api/chat`, `GET/POST /api/tasks`, `GET /api/tasks/:id` e ações (aprovar, rejeitar, cancelar, retomar, `accept`), `GET /api/tools`, `GET /api/evidence/:key`, conversas `GET/PUT/DELETE /api/chats/:projeto` (guardadas 30 dias, sem segredos) |
 | Política | `GET/POST /api/policy` |
 | LEA e navegador | `POST /api/lea/pair`, `GET /api/lea/devices`, `DELETE /api/lea/devices/:id`, `POST /api/browser/grants`, `GET/DELETE /api/browser/sessions[/:id]` |
 | Agentes | `GET/POST /api/agent/tokens`, `DELETE /api/agent/tokens/:id` |
