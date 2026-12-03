@@ -701,7 +701,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       return new Response(JSON.stringify(only), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
-    if (/^\/api\/(llm|watchdog|push|media|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|cloudflare|playbook|apps|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview|agents|agent\/tokens)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
+    if (/^\/api\/(llm|watchdog|push|media|lea\/(devices|pair$)|browser\/(grants|sessions)|supabase|cloudflare|playbook|apps|audit\/hidden|bindings|connections|publish|tasks|tools|system|chat|evidence|policy|overview|agents|agent\/tokens)/.test(pathname)) ctx = await requireOwner(req, env, fetcher);
 
     /* ── Supabase multi-conta ── */
     if (pathname === '/api/supabase/accounts' && m === 'GET') return json(await listAccounts(env));
@@ -835,6 +835,18 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
     const pbDel = pathname.match(/^\/api\/playbook\/notes\/([\w-]{1,20})$/);
     if (pbDel && m === 'DELETE') { const book = await getConfig<Playbook>(env, 'playbook', emptyBook()); book.notes = book.notes.filter((n) => n.id !== pbDel[1]); await env.VAULT.put('config:playbook', JSON.stringify(book)); return json({ ok: true }); }
     const ckm = pathname.match(/^\/api\/apps\/([a-z0-9-]{1,50})\/checklist$/);
+    /* ── Auditoria: "limpar" só esconde a linha no painel; a trilha encadeada no banco nunca é alterada ── */
+    if (pathname === '/api/audit/hidden') {
+      const cur = JSON.parse((await env.VAULT.get('config:audit-hidden')) ?? '[]') as number[];
+      if (m === 'GET') return json(cur);
+      if (m === 'POST') {
+        const b = await body<{ seqs?: unknown; show?: unknown }>(req);
+        const ok = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is number => Number.isInteger(x) && (x as number) > 0).slice(0, 500) : []);
+        const add = ok(b.seqs), del = new Set(ok(b.show));
+        const next = [...new Set([...cur, ...add])].filter((x) => !del.has(x)).sort((x, y) => y - x).slice(0, 5000);
+        await env.VAULT.put('config:audit-hidden', JSON.stringify(next)); return json(next);
+      }
+    }
     /* ── Conversas do chat: guardadas por 30 dias (a KV apaga sozinha), sem segredos ── */
     const chm = pathname.match(/^\/api\/chats\/(geral|[a-z0-9-]{1,50})$/);
     if (chm) {

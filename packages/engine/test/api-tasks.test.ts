@@ -100,6 +100,13 @@ describe('API do motor', () => {
     expect(((await (await w.get('/api/overview')).json()) as { tasks: { total: number } }).tasks.total).toBe(0);
     expect(w.audits).toContain('task.clear');
   });
+  it('auditoria: limpar só guarda quais linhas esconder (exige login, aceita só números)', async () => {
+    const w = world(); await w.ready();
+    expect((await handle(new Request('https://x/api/audit/hidden'), w.env, w.f)).status).toBe(401);
+    expect(await (await w.post('/api/audit/hidden', { seqs: [3, 5, 'x', -1, 5] })).json()).toEqual([5, 3]);
+    expect(await (await w.post('/api/audit/hidden', { show: [5] })).json()).toEqual([3]);
+    expect(await (await w.get('/api/audit/hidden')).json()).toEqual([3]);
+  });
   it('branch que já existe é confirmada, sem erro nem duplicação', async () => {
     const w = world(); await w.ready(); w.refs.add('refs/heads/feat/x');
     const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };

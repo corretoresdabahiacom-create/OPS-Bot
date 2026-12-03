@@ -80,7 +80,7 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
         {tab === 'tasks' && <Tasks />}
         {tab === 'approvals' && <Approvals />}
         {tab === 'lea' && <Lea />}
-        {tab === 'audit' && <Audit orgId={orgId} />}
+        {tab === 'audit' && <Audit orgId={orgId} onGoto={setTab} />}
         {tab === 'sovereign' && <Sovereign onChanged={() => undefined} />}
         {tab === 'settings' && <div className="space-y-6"><Settings /><details className="glass rounded-2xl p-4 border border-white/10"><summary className="cursor-pointer font-mono text-xs text-slate-400">Tokens salvos (revogar ou trocar)</summary><div className="mt-4"><Wizard /></div></details></div>}
       </main>
@@ -88,7 +88,20 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
   );
 }
 
-function Audit({ orgId }: { orgId: string }) {
+/** Para onde levar o usuário ao "tentar de novo" uma falha registrada (a auditoria não guarda o pedido original, então ele refaz a ação na tela certa). */
+const AUDIT_TAB: [RegExp, Tab][] = [[/\/api\/(apps|supabase|cloudflare|playbook)/, 'apps'], [/\/api\/(connections|publish|policy|llm|media)/, 'settings'], [/\/api\/tasks|^task\.|^engine\./, 'tasks'], [/\/api\/lea|^lea\./, 'lea'], [/\/api\/(chat|chats)|^chat/, 'chat'], [/\/api\/system|sovereign|state\./, 'sovereign']];
+function Audit({ orgId, onGoto }: { orgId: string; onGoto: (t: Tab) => void }) {
+  const [hidden, setHidden] = useState<number[]>([]); const [showHidden, setShowHidden] = useState(false); const [msg, setMsg] = useState('');
+  useEffect(() => { void api<number[]>('/api/audit/hidden').then(setHidden).catch(() => undefined); }, []);
+  const hide = async (seqs: number[], show = false) => { try { setHidden(await api<number[]>('/api/audit/hidden', 'POST', show ? { show: seqs } : { seqs })); } catch (e) { setMsg((e as Error).message); } };
+  const taskId = (e: DbAudit) => e.resource.match(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/)?.[1];
+  const retry = async (e: DbAudit) => {
+    setMsg(''); const id = taskId(e);
+    if (id) { try { await api(`/api/tasks/${id}/retry`, 'POST'); setMsg(`Tarefa reenviada. Veja em Tarefas: cada etapa pede sua aprovação.`); } catch (x) { setMsg(`Não deu para repetir a tarefa: ${(x as Error).message}`); } return; }
+    const to = AUDIT_TAB.find(([r]) => r.test(e.action))?.[1];
+    if (to) onGoto(to); else setMsg('Este evento não tem uma tela para repetir. Use "Corrigir" para o bot analisar.');
+  };
+  const fix = (e: DbAudit) => window.dispatchEvent(new CustomEvent('uob:fix', { detail: { text: `Na auditoria, o evento #${e.seq} (${new Date(e.at).toLocaleString('pt-BR')}) deu "${e.result}".\nAção: ${e.action}\nDetalhe: ${e.resource}\nExplique a causa em linguagem simples e proponha como corrigir.`.slice(0, 1500) } }));
   const [rows, setRows] = useState<DbAudit[] | null>(null); const [err, setErr] = useState(''); const [res, setRes] = useState<{ ok: boolean; total: number; broken: number | null } | null>(null);
   const load = async () => { const { data, error } = await sb.from('audit_log').select('seq,at,actor,action,resource,result,hash').eq('org_id', orgId).order('seq', { ascending: false }).limit(200); if (error) setErr(error.message); else { setErr(''); setRows((data ?? []) as DbAudit[]); } };
   useEffect(() => { void load(); }, []);
@@ -98,13 +111,20 @@ function Audit({ orgId }: { orgId: string }) {
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <button onClick={verify} className="px-4 py-2 rounded border border-neon/40 text-neon font-mono text-xs hover:bg-neon/10">Verificar cadeia no banco</button>
         <button onClick={load} className="px-4 py-2 rounded border border-white/10 font-mono text-xs hover:border-neon/40">↻ Atualizar</button>
+        <label className="flex items-center gap-2 font-mono text-xs text-slate-400"><input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} /> Mostrar limpas ({hidden.length})</label>
+        {rows && rows.some((e) => e.result === 'ok' && !hidden.includes(e.seq)) && <button onClick={() => void hide(rows.filter((e) => e.result === 'ok').map((e) => e.seq))} className="px-4 py-2 rounded border border-white/10 font-mono text-xs hover:border-neon/40">🧹 Limpar todos os "ok"</button>}
         {res && <span role="status" className={`font-mono text-sm ${res.ok ? 'text-acid' : 'text-alert'}`}>{res.ok ? `✓ cadeia íntegra (${res.total} eventos)` : `✕ adulteração detectada no evento #${res.broken}`}</span>}
       </div>
+      <p className="font-mono text-[11px] text-slate-500 mb-3">Limpar só esconde a linha nesta tela: o registro continua no banco e a verificação da cadeia não muda.</p>
+      {msg && <p role="status" className="font-mono text-xs text-neon mb-3">{msg}</p>}
       {err && <p role="alert" className="font-mono text-xs text-amber-300 mb-3">⚠ {err}. Se a tabela não existir, aplique a migration 0004 na aba Conexões.</p>}
       {!rows ? <p aria-busy="true" className="text-slate-500 font-mono text-sm">Carregando…</p> : !rows.length ? <p className="text-slate-500 font-mono text-sm">Nenhum evento gravado ainda.</p> : (
-        <div className="overflow-auto"><table className="w-full font-mono text-xs min-w-[820px]">
-          <thead className="text-slate-500 text-left"><tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:whitespace-nowrap"><th>#</th><th>Hora</th><th>Ator</th><th>Ação</th><th>Recurso</th><th>Resultado</th><th>Hash</th></tr></thead>
-          <tbody>{rows.map((e) => <tr key={e.seq} className="border-t border-white/5 align-top [&>td]:px-2 [&>td]:py-2"><td className="text-slate-500">{e.seq}</td><td className="whitespace-nowrap">{new Date(e.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</td><td className="text-plasma">{e.actor.split(':')[1] ?? e.actor}</td><td className="break-words min-w-[10rem]">{e.action}</td><td className="text-slate-400 break-words min-w-[14rem]">{e.resource}</td><td className={`whitespace-nowrap ${e.result === 'ok' ? 'text-acid' : 'text-alert'}`}>{e.result === 'ok' ? '✓ ok' : `✕ ${e.result}`}</td><td className="text-slate-500 whitespace-nowrap" title={e.hash}>{e.hash.slice(0, 10)}…</td></tr>)}</tbody>
+        <div className="overflow-auto"><table className="w-full font-mono text-xs min-w-[980px]">
+          <thead className="text-slate-500 text-left"><tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:whitespace-nowrap"><th>#</th><th>Hora</th><th>Ator</th><th>Ação</th><th>Recurso</th><th>Resultado</th><th>Hash</th><th>Opções</th></tr></thead>
+          <tbody>{rows.filter((e) => showHidden || !hidden.includes(e.seq)).map((e) => <tr key={e.seq} className={`border-t border-white/5 align-top [&>td]:px-2 [&>td]:py-2 ${hidden.includes(e.seq) ? 'opacity-50' : ''}`}><td className="text-slate-500">{e.seq}</td><td className="whitespace-nowrap">{new Date(e.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</td><td className="text-plasma">{e.actor.split(':')[1] ?? e.actor}</td><td className="break-words min-w-[10rem]">{e.action}</td><td className="text-slate-400 break-words min-w-[14rem]">{e.resource}</td><td className={`whitespace-nowrap ${e.result === 'ok' ? 'text-acid' : 'text-alert'}`}>{e.result === 'ok' ? '✓ ok' : `✕ ${e.result}`}</td><td className="text-slate-500 whitespace-nowrap" title={e.hash}>{e.hash.slice(0, 10)}…</td><td className="whitespace-nowrap"><div className="flex gap-1.5">
+            {e.result !== 'ok' && <><button onClick={() => void retry(e)} title="Tentar novamente" className="px-2 py-1 rounded border border-warn/50 text-warn">↻ Tentar</button><button onClick={() => fix(e)} title="O bot explica e propõe a correção" className="px-2 py-1 rounded border border-neon/40 text-neon">🛠 Corrigir</button></>}
+            {hidden.includes(e.seq) ? <button onClick={() => void hide([e.seq], true)} className="px-2 py-1 rounded border border-white/10 text-slate-400">Mostrar</button> : <button onClick={() => void hide([e.seq])} title="Esconder da tela (não apaga)" className="px-2 py-1 rounded border border-white/10 text-slate-400">🧹 Limpar</button>}
+          </div></td></tr>)}</tbody>
         </table></div>)}
     </Card>
   );
