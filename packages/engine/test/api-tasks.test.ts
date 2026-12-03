@@ -509,6 +509,10 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     for (const [path, method] of [['/api/apps', 'GET'], ['/api/apps', 'POST'], ['/api/apps/export', 'GET'], ['/api/apps/outro-app', 'DELETE']] as const)
       expect((await handle(new Request(`https://x${path}`, { method, body: method === 'POST' ? '{"name":"Hack"}' : undefined }), w.env, w.f)).status).toBe(401);
     expect(((await (await w.get('/api/apps')).json()) as unknown[]).length).toBe(2);
+    expect((await w.get('/api/apps/nao-existe/versions')).status).toBe(404);
+    expect((await w.post('/api/apps', { name: 'Sem Repo' })).status).toBe(201);
+    expect((await w.get('/api/apps/sem-repo/versions')).status).toBe(409); // sem repositório: nada a listar
+    await w.handleRaw(new Request('https://x/api/apps/sem-repo', { method: 'DELETE', headers: { authorization: `Bearer ${w.token()}` } }));
     // chat do app: contexto só com o registro dele
     w.llm.push(JSON.stringify({ reply: 'ok', plan: null }));
     await w.post('/api/chat', { message: 'como está o app?', appId: 'cadastro-clientes' });

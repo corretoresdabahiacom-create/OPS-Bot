@@ -70,6 +70,39 @@ function CfCheck() {
 
 interface Check { id: string; label: string; ok: boolean | null; detail: string; fix?: string }
 /** Preparo para o deploy automático: confere (só leitura) repositório, arquivos, fluxo, secrets, Worker e Supabase e diz o próximo passo. */
+interface Version { sha: string; short: string; message: string; date: string | null; author: string; deploy: { status: string; conclusion: string | null; url: string } | null }
+/** Versões publicadas: cada commit da branch padrão com o resultado do deploy. "Voltar" cria uma tarefa que pede a sua aprovação. */
+function Versoes({ appId, name }: { appId: string; name: string }) {
+  const [v, setV] = useState<{ repo: string; branch: string; worker: string | null; live: string | null; versions: Version[] } | null>(null);
+  const [err, setErr] = useState(''); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false); const [ask, setAsk] = useState<Version | null>(null);
+  const load = async () => { setBusy(true); setErr(''); try { setV(await api(`/api/apps/${appId}/versions`)); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const back = async (x: Version) => {
+    if (!v) return; setBusy(true); setErr(''); setMsg('');
+    try {
+      await api('/api/tasks', 'POST', { title: `Voltar ${name} para a versão ${x.short}`, idempotencyKey: `rollback:${appId}:${x.sha}:${Math.floor(Date.now() / 60_000)}`, steps: [{ id: 's1', tool: 'site.rollback', params: { repo: v.repo, to: x.sha, ...(v.worker ? { name: v.worker } : {}) } }] });
+      setMsg(`Tarefa criada: aprove em Tarefas (ou no chat do app) para voltar à versão ${x.short}. Nada muda antes disso.`);
+    } catch (e) { setErr((e as Error).message); }
+    setAsk(null); setBusy(false);
+  };
+  const badge = (x: Version) => x.sha === v?.live ? <span className="text-acid">● no ar</span> : x.deploy?.conclusion === 'success' ? <span className="text-slate-400">publicado antes</span> : x.deploy?.conclusion ? <span className="text-red-400">deploy {x.deploy.conclusion}</span> : x.deploy ? <span className="text-amber-300">publicando…</span> : <span className="text-slate-500">sem deploy</span>;
+  return (
+    <div className="space-y-2 font-mono text-[11px]">
+      <p className="text-slate-500">Cada linha é uma versão do código na branch principal. Voltar cria um commit novo com o conteúdo antigo (nada é apagado; dá para desfazer o desfazer). A pipeline e as chaves atuais continuam.</p>
+      <button disabled={busy} onClick={() => void load()} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">{busy ? 'Carregando…' : v ? '↻ Atualizar' : 'Ver versões'}</button>
+      {err && <div className="text-red-400">✕ {err}</div>}
+      {msg && <div className="text-acid">✓ {msg}</div>}
+      {v && <ul className="space-y-1">{v.versions.map((x) => (
+        <li key={x.sha} className="rounded border border-white/5 p-2 flex flex-wrap items-center gap-2">
+          <span className="text-plasma">{x.short}</span> <span className="text-slate-200 flex-1 min-w-[12rem]">{x.message}</span>
+          <span className="text-slate-500">{x.date ? new Date(x.date).toLocaleString('pt-BR') : ''}</span> {badge(x)}
+          {x.deploy?.url && <a href={x.deploy.url} target="_blank" rel="noreferrer noopener" className="underline text-slate-400">log</a>}
+          {x.sha !== v.live && (ask?.sha === x.sha
+            ? <span className="flex gap-1"><button disabled={busy} onClick={() => void back(x)} className="px-2 py-1 rounded border border-amber-400/50 text-amber-300">Confirmar volta</button><button onClick={() => setAsk(null)} className="px-2 py-1 rounded border border-white/10 text-slate-400">Cancelar</button></span>
+            : <button disabled={busy} onClick={() => setAsk(x)} className="px-2 py-1 rounded border border-white/10 text-slate-300 hover:border-neon/40">↶ Voltar para esta</button>)}
+        </li>))}</ul>}
+    </div>);
+}
+
 function Preparo({ appId }: { appId: string }) {
   const [r, setR] = useState<{ checks: Check[]; next: string | null } | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const run = async () => { setBusy(true); setErr(''); try { setR(await api(`/api/apps/${appId}/checklist`)); } catch (e) { setErr((e as Error).message); } setBusy(false); };
@@ -215,7 +248,7 @@ function AppForm({ value, onChange }: { value: Draft; onChange: (d: Draft) => vo
     </div>);
 }
 
-const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['migrar', 'Migrar banco'], ['preparo', 'Preparo para deploy']];
+const SECTIONS: [string, string][] = [['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['migrar', 'Migrar banco'], ['preparo', 'Preparo para deploy'], ['versoes', 'Versões']];
 
 /** Planilha do app: cabeçalho com botões que expandem/recolhem cada parte do registro e, logo abaixo, o chat só deste app. */
 function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row: AppRow; devs: Dev[]; roots: string[] | null; reload: () => Promise<void>; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
@@ -269,6 +302,7 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
             {show('migrar') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">BANCO DE DADOS · MIGRAR</h3><div className="grid gap-3 md:grid-cols-2"><MigrateSheet draft={draft} setDraft={setDraft} /></div><p className="font-mono text-[11px] text-slate-500">Salve o registro e peça no chat: "migre o banco". O bot mostra o plano e cada etapa pede a sua aprovação.</p></div>}
             {show('preparo') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PREPARO PARA DEPLOY AUTOMÁTICO</h3><Preparo appId={row.id} /></div>}
+            {show('versoes') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">VERSÕES E DESFAZER</h3><Versoes appId={row.id} name={row.name} /></div>}
             <div className="flex flex-wrap gap-2 font-mono text-xs">
               <button disabled={busy || !dirty || Object.keys(appErrors(draft)).length > 0} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
               <button onClick={onRemove} className="px-3 py-2 rounded-lg border border-red-400/40 text-red-400">Remover do registro</button>

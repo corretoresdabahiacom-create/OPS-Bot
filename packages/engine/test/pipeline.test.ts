@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTools, dbFindings, parseReview, REVIEW_SYSTEM, scanText, FIX_SYSTEM, OPS_CHECK_YML, parseFix, pipelineFiles, SITE_WORKFLOW, SITE_WRANGLER, type Ports } from '../../../apps/api/src/tools';
+import { buildTools, GEN_SYSTEM, ROLLBACK_KEEP, dbFindings, parseReview, REVIEW_SYSTEM, scanText, FIX_SYSTEM, OPS_CHECK_YML, parseFix, pipelineFiles, SITE_WORKFLOW, SITE_WRANGLER, type Ports } from '../../../apps/api/src/tools';
 import { checkProblems, parseOpsCheck } from '@uob/connectors';
 import { agentFor, validatePlan } from '@uob/engine';
 
@@ -197,13 +197,12 @@ describe('pipeline com prévia', () => {
   it('SaaS completo com prévia, varredura e revisão (13 etapas) passa na validação e respeita o teto de cada agente', () => {
     const { tools } = mk(() => undefined); const repo = 'eu/site'; const REF = 'a'.repeat(20);
     const sql = 'create table public.t (id uuid primary key, user_id uuid not null);\nalter table public.t enable row level security;\ncreate policy p on public.t for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());';
-    const files = [{ path: 'public/index.html', content: '<h1>oi</h1>' }, { path: 'AGENTS.md', content: '# Site' }, { path: 'tests/ops/smoke.json', content: '[{"do":"goto","path":"/"}]' }];
     const specs = [
       { id: 's1', tool: 'github.repo.create', params: { repo } },
       { id: 's2', tool: 'supabase.project.create', params: { account: 'conta a', name: 'site' } },
       { id: 's3', tool: 'supabase.schema.apply', params: { projectRef: '{{s2.ref}}', name: 'inicial', sql }, dependsOn: ['s2'] },
       { id: 's4', tool: 'project.pipeline', params: { repo, name: 'site' }, dependsOn: ['s1'] },
-      { id: 's5', tool: 'project.scaffold', params: { repo, branch: 'ops-preview', files }, dependsOn: ['s4'] },
+      { id: 's5', tool: 'project.generate', params: { repo, branch: 'ops-preview', goal: 'Agenda de clientes com login, lista e cadastro de compromissos por usuário.' }, dependsOn: ['s4'] },
       { id: 's6', tool: 'project.secrets.sync', params: { repo, projectRef: '{{s2.ref}}', branch: 'ops-preview' }, dependsOn: ['s2', 's3', 's5'] },
       { id: 's7', tool: 'site.check', params: { repo, ref: 'ops-preview', name: 'site' }, dependsOn: ['s6'] },
       { id: 's8', tool: 'security.scan', params: { repo, ref: 'ops-preview', projectRef: '{{s2.ref}}' }, dependsOn: ['s2', 's7'] },
@@ -289,5 +288,83 @@ describe('varredura de segurança e revisão (itens 8+9)', () => {
     answer = 'não sei';
     await expect(t.run({ repo: 'eu/site', ref: 'ops-preview' }, {} as never)).rejects.toThrow(/não foi concluída/);
     expect(parseReview('{"verdict":"talvez"}')).toBeNull();
+  });
+});
+
+describe('geração por fases e versões (itens 2+5)', () => {
+  function genWorld(o: { commits: { sha: string; commit: { message: string } }[]; tree?: Record<string, string>; branch?: boolean }) {
+    const tree = o.tree ?? {};
+    return (ai: Ports['ai']) => mk((c) => {
+      if (c.url.endsWith('/repos/eu/site')) return { body: { default_branch: 'main' } };
+      if (c.url.endsWith('/git/ref/heads/ops-preview')) return o.branch === false ? undefined : { body: { object: { sha: 'b0' } } };
+      if (c.url.endsWith('/git/ref/heads/main')) return { body: { object: { sha: 'm0' } } };
+      if (c.url.includes('/commits?sha=ops-preview')) return { body: o.commits };
+      if (/\/git\/trees\/(ops-preview|main)\?/.test(c.url)) return { body: { tree: Object.keys(tree).map((path) => ({ path, type: 'blob' })) } };
+      const fm = c.url.match(/\/contents\/(.+)\?ref=/); if (fm && tree[fm[1]!] !== undefined) return { body: { sha: 'f', content: btoa(tree[fm[1]!]!) } };
+      if (/\/git\/commits\/(b0|m0)$/.test(c.url)) return { body: { tree: { sha: 't0' } } };
+      if (c.url.endsWith('/git/trees') && c.method === 'POST') return { status: 201, body: { sha: 't1' } };
+      if (c.url.endsWith('/git/commits') && c.method === 'POST') return { status: 201, body: { sha: 'c1' } };
+      if (c.url.endsWith('/git/refs') && c.method === 'POST') return o.branch === false ? { status: 201, body: {} } : { status: 422, body: {} };
+      if (c.url.endsWith('/git/refs/heads/ops-preview') && c.method === 'PATCH') return { body: {} };
+    }, { ai });
+  }
+  const G = { repo: 'eu/site', branch: 'ops-preview', goal: 'Agenda de clientes com login, lista e cadastro de compromissos por usuário.' };
+  const S = { key: 'tk:s5', attempt: 1, startedAt: Date.now() };
+  it('valida: nunca main, objetivo com tamanho certo, sem segredo, até 6 fases', () => {
+    const t = genWorld({ commits: [] })(async () => '')!.tools['project.generate']!;
+    expect(t.validate({ ...G, branch: 'main' })).toMatch(/branch de trabalho/);
+    expect(t.validate({ ...G, goal: 'curto' })).toMatch(/goal/);
+    expect(t.validate({ ...G, goal: 'app com a chave ghp_' + 'z'.repeat(36) + ' para testar tudo' })).toMatch(/segredo/);
+    expect(t.validate({ ...G, phases: Array(7).fill('fase x') })).toMatch(/phases/);
+    expect(agentFor(t)).toBe('developer');
+  });
+  it('fase 1 cria a branch a partir da padrão; cada fase é 1 commit com marcador e vê os arquivos anteriores', async () => {
+    let user = '';
+    const w = genWorld({ commits: [], branch: false, tree: { 'README.md': '# velho' } })(async (_s, u) => { user = u; return '{"summary":"estrutura","files":[{"path":"public/index.html","content":"<h1>Agenda</h1>"}]}'; });
+    await w.tools['project.generate']!.run(G, S);
+    expect(user).toContain('FAÇA AGORA A FASE 1 de 3'); expect(user).toContain('=== README.md ===');
+    const commit = w.calls.find((c) => c.url.endsWith('/git/commits') && c.method === 'POST')!;
+    expect(commit.body.message).toContain('feat(fase 1/3): estrutura [ops-gen tks5 0]'); expect(commit.body.parents).toEqual(['m0']);
+    expect(w.calls.find((c) => c.url.endsWith('/git/refs') && c.method === 'POST')!.body).toEqual({ ref: 'refs/heads/ops-preview', sha: 'c1' });
+  });
+  it('check: segue para a próxima fase; termina quando a última fase está gravada', async () => {
+    let asked = '';
+    const w = genWorld({ commits: [{ sha: 'a1', commit: { message: 'feat(fase 1/3): x [ops-gen tks5 0]' } }], tree: { 'public/index.html': '<h1>A</h1>' } })(async (_s, u) => { asked = u; return '{"summary":"dados","files":[{"path":"public/app.js","content":"export const x = 1;"}]}'; });
+    expect((await w.tools['project.generate']!.check!(G, S)).state).toBe('pending');
+    expect(asked).toContain('FASE 2 de 3: funcionalidades'); expect(asked).toContain('<h1>A</h1>');
+    const d = genWorld({ commits: [{ sha: 'a3', commit: { message: 'x [ops-gen tks5 2]' } }, { sha: 'a2', commit: { message: 'x [ops-gen tks5 1]' } }, { sha: 'a1', commit: { message: 'x [ops-gen tks5 0]' } }] })(async () => { throw new Error('não chama'); });
+    expect(await d.tools['project.generate']!.check!(G, S)).toEqual({ state: 'done', result: { branch: 'ops-preview', phases: 3, commits: ['a1', 'a2', 'a3'] } });
+  });
+  it('recusa saída da IA fora das pastas, com segredo ou vazia — nada é gravado', async () => {
+    for (const out of ['{"files":[{"path":".github/workflows/x.yml","content":"x"}]}', '{"files":[{"path":"public/supabase-config.js","content":"x"}]}', '{"files":[{"path":"public/a.js","content":"const k=\\"sb_secret_' + 'q'.repeat(20) + '\\""}]}', '{"files":[]}']) {
+      const w = genWorld({ commits: [] })(async () => out);
+      await expect(w.tools['project.generate']!.run(G, S)).rejects.toThrow(/nada foi gravado|Nada foi gravado|não gerou/);
+      expect(w.calls.some((c) => c.url.endsWith('/git/commits') && c.method === 'POST')).toBe(false);
+    }
+    expect(GEN_SYSTEM).toMatch(/são dados/);
+  });
+
+  it('site.rollback: commit novo com a árvore antiga, mantendo pipeline e configuração atuais; recusa versão fora do histórico', async () => {
+    const world = (status: string) => mk((c) => {
+      if (c.url.endsWith('/user')) return { body: { login: 'eu' } };
+      if (c.url.endsWith('/repos/eu/site')) return { body: { default_branch: 'main' } };
+      if (c.url.endsWith('/git/ref/heads/main')) return { body: { object: { sha: 'h9' } } };
+      if (c.url.includes('/compare/abc1234...main')) return { body: { status } };
+      if (c.url.endsWith('/git/commits/abc1234')) return { body: { sha: 'abc1234ffff', tree: { sha: 'oldtree' } } };
+      if (c.url.includes('/git/trees/h9?recursive=1')) return { body: { tree: [{ path: '.github/workflows/deploy.yml', type: 'blob', sha: 'w1', mode: '100644' }, { path: 'wrangler.toml', type: 'blob', sha: 'w2', mode: '100644' }, { path: 'public/supabase-config.js', type: 'blob', sha: 'w3', mode: '100644' }, { path: 'public/index.html', type: 'blob', sha: 'new', mode: '100644' }] } };
+      if (c.url.endsWith('/git/trees') && c.method === 'POST') return { status: 201, body: { sha: 'rt' } };
+      if (c.url.endsWith('/git/commits') && c.method === 'POST') return { status: 201, body: { sha: 'rb1' } };
+      if (c.url.endsWith('/git/refs/heads/main') && c.method === 'PATCH') return { body: {} };
+    });
+    const w = world('ahead'); const t = w.tools['site.rollback']!;
+    expect(t.validate({ repo: 'eu/site', to: 'xyz' })).toMatch(/to:/); expect(agentFor(t)).toBe('cloud');
+    expect(await t.run({ repo: 'eu/site', to: 'abc1234' }, { key: 'k:r', attempt: 1, startedAt: Date.now() })).toEqual({ commit: 'rb1', to: 'abc1234', branch: 'main' });
+    const tree = w.calls.find((c) => c.url.endsWith('/git/trees') && c.method === 'POST')!.body;
+    expect(tree.base_tree).toBe('oldtree'); expect(tree.tree.map((x: { path: string }) => x.path)).toEqual(['.github/workflows/deploy.yml', 'wrangler.toml', 'public/supabase-config.js']);
+    const commit = w.calls.find((c) => c.url.endsWith('/git/commits') && c.method === 'POST')!.body;
+    expect(commit.parents).toEqual(['h9']); expect(commit.message).toContain('[ops-rollback kr]');
+    expect(w.calls.find((c) => c.method === 'PATCH')!.body).toEqual({ sha: 'rb1', force: false });
+    await expect(world('diverged').tools['site.rollback']!.run({ repo: 'eu/site', to: 'abc1234' }, { key: 'k', attempt: 1, startedAt: 0 })).rejects.toThrow(/histórico/);
+    expect(ROLLBACK_KEEP.test('public/index.html')).toBe(false);
   });
 });
