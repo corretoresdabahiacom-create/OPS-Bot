@@ -10,13 +10,15 @@ export interface Evidence { at: number; tool: string; summary: string; hash: str
 export interface Step {
   id: string; tool: string; params: Record<string, unknown>; dependsOn: string[];
   status: StepStatus; attempts: number; maxAttempts: number; opId: string; key: string;
-  agent?: string; risk?: string; reason?: string; approval?: Approval; approved?: boolean;
+  agent?: string; risk?: string; reason?: string; approval?: Approval; approved?: boolean; /** Coberta por "Aprovar o plano inteiro" (nunca vale para R4). */ preApproved?: boolean;
   startedAt?: number; nextAt?: number; waitUntil?: number; unconfirmed?: boolean;
   result?: unknown; error?: string; intervention?: boolean; evidence: Evidence[];
 }
 export interface Task {
   id: string; title: string; orgId: string; createdAt: number; updatedAt: number; state: TaskState;
   steps: Step[]; leaseUntil?: number; deadLetter?: boolean; origin?: string; proposed?: boolean; notified?: string[]; archived?: boolean;
+  /** "Aprovar o plano inteiro": o dono leu o plano e aprovou todas as etapas que faltam, por tempo limitado. */
+  planApproval?: { by: string; at: number; until: number };
   pendingAudit: { action: string; resource: string; result: 'ok' | 'denied' | 'error' }[];
   audit?: AuditVerdict;
 }
@@ -118,6 +120,18 @@ export async function approveStep(task: Task, stepId: string, tools: Registry, o
   s.status = 'pending'; task.state = 'running';
   task.pendingAudit.push({ action: `engine.approve:${s.tool}`, resource: `${task.id}/${s.id}`, result: 'ok' });
 }
+/** Aprova de uma vez todas as etapas que ainda não rodaram. O plano não muda depois de criado (só as referências {{sN.x}} viram valores reais),
+ *  a política continua sendo avaliada em cada etapa (deny continua negando) e etapas R4 sempre pedem aprovação própria. Vale por `ttlMs`. */
+export function approvePlan(task: Task, ownerId: string, now = Date.now(), ttlMs = 2 * 3600_000): number {
+  if (task.proposed) throw new Error('Aceite a proposta antes de aprovar o plano.');
+  if (!['running', 'awaiting_approval'].includes(task.state)) throw new Error('Este plano não está em andamento.');
+  const left = task.steps.filter((s) => s.status === 'pending' || s.status === 'awaiting_approval');
+  if (!left.length) throw new Error('Não há etapas para aprovar.');
+  for (const s of left) { s.preApproved = true; if (s.status === 'awaiting_approval') s.status = 'pending'; }
+  task.planApproval = { by: ownerId, at: now, until: now + ttlMs }; task.state = 'running';
+  task.pendingAudit.push({ action: 'engine.approve.plan', resource: `${task.id}: ${left.map((s) => `${s.id}:${s.tool}`).join(', ')}`.slice(0, 300), result: 'ok' });
+  return left.length;
+}
 export function rejectStep(task: Task, stepId: string, reason = 'Rejeitada pelo proprietário.'): void {
   const s = task.steps.find((x) => x.id === stepId);
   if (!s || !['awaiting_approval', 'pending'].includes(s.status)) throw new Error('Etapa não pode ser rejeitada agora.');
@@ -135,7 +149,7 @@ export function cancelTask(task: Task): void {
 export function retryFailed(task: Task): void {
   if (!['failed', 'intervention_required'].includes(task.state)) throw new Error('Só tarefas que falharam ou pedem intervenção podem ser reprocessadas.');
   for (const s of task.steps) if (['failed', 'blocked', 'running'].includes(s.status)) {
-    s.status = 'pending'; s.attempts = 0; s.error = undefined; s.intervention = false; s.approval = undefined; s.approved = false; s.unconfirmed = false; s.nextAt = undefined; s.waitUntil = undefined; s.startedAt = undefined; s.opId = crypto.randomUUID(); s.key = `${task.id}:${s.id}:r${Date.now().toString(36)}`;
+    s.status = 'pending'; s.attempts = 0; s.error = undefined; s.intervention = false; s.approval = undefined; s.approved = false; s.preApproved = false; s.unconfirmed = false; s.nextAt = undefined; s.waitUntil = undefined; s.startedAt = undefined; s.opId = crypto.randomUUID(); s.key = `${task.id}:${s.id}:r${Date.now().toString(36)}`;
   }
   task.state = 'running'; task.deadLetter = false;
   task.pendingAudit.push({ action: 'engine.reprocessar', resource: task.id, result: 'ok' });
@@ -178,6 +192,9 @@ async function runStep(task: Task, s: Step, d: Deps): Promise<void> {
       const dec = evaluate(stepOperation(task, s, tool), { actor: { id: 'orchestrator', kind: 'orchestrator' }, state: await d.state(), mode: d.mode, rules: d.rules, now: now() });
       s.risk = dec.risk; s.reason = dec.reason;
       if (dec.outcome === 'deny') { s.status = 'failed'; s.error = dec.reason; task.pendingAudit.push({ action: `engine.negado:${tool.id}`, resource: `${task.id}/${s.id}`, result: 'denied' }); return; }
+      if (dec.outcome === 'require_approval' && !s.approved && s.preApproved && dec.risk !== 'R4' && (task.planApproval?.until ?? 0) > now()) {
+        s.approved = true; task.pendingAudit.push({ action: `engine.approve.plan:${tool.id}`, resource: `${task.id}/${s.id}`, result: 'ok' }); // coberta pela aprovação do plano inteiro
+      }
       if (dec.outcome === 'require_approval' && !s.approved) {
         const ok = s.approval ? await consumeApproval(s.approval, stepOperation(task, s, tool), now()) : { ok: false, reason: '' };
         if (!ok.ok) {

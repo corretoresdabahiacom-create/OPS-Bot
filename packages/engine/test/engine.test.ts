@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approveStep, auditTask, cancelTask, createTask, rejectStep, tick, validatePlan, type Deps, type Registry, type Tool } from '../src/index';
+import { approvePlan, approveStep, auditTask, cancelTask, createTask, rejectStep, tick, validatePlan, type Deps, type Registry, type Tool } from '../src/index';
 
 const mk = (id: string, o: Partial<Tool> & { log?: string[] } = {}): Tool => ({
   id, label: id, kind: 'read', provider: 'system', environment: 'development', agent: 'developer', params: '', validate: () => null, resource: () => id,
@@ -196,5 +196,21 @@ describe('referências entre etapas ({{s1.campo}})', () => {
     const tools = reg(mk('criar', { run: async () => ({ ref: REF }) }), mk('mut', { kind: 'branch.create', validate: () => null }));
     const t = createTask('t', 'o', [{ id: 's1', tool: 'criar' }, { id: 's2', tool: 'mut', params: { ref: '{{s1.ref}}' }, dependsOn: ['s1'] }], tools);
     await tick(t, deps(tools)); expect(t.steps[1]!.status).toBe('awaiting_approval'); expect(t.steps[1]!.params.ref).toBe(REF);
+  });
+});
+
+describe('aprovar o plano inteiro', () => {
+  it('cobre as etapas que faltam por tempo limitado; vencido, volta a pedir; R4 nunca é coberta', async () => {
+    const log: string[] = [];
+    const tools = reg(mk('w1', { kind: 'branch.create', log }), mk('w2', { kind: 'branch.create', log }), mk('kill', { kind: 'killswitch.change', log }));
+    const t = createTask('t', 'o', [{ id: 'a', tool: 'w1' }, { id: 'b', tool: 'w2', dependsOn: ['a'] }], tools);
+    await tick(t, deps(tools)); expect(t.steps[0]!.status).toBe('awaiting_approval');
+    expect(approvePlan(t, 'dono')).toBe(2); await tick(t, deps(tools));
+    expect(t.state).toBe('done'); expect(log).toEqual(['run:w1', 'run:w2']); expect(t.pendingAudit.map((a) => a.action)).toContain('engine.approve.plan:w2');
+    const old = createTask('t2', 'o', [{ id: 'a', tool: 'w1' }], tools); await tick(old, deps(tools));
+    approvePlan(old, 'dono', Date.now() - 3 * 3600_000); await tick(old, deps(tools)); expect(old.steps[0]!.status).toBe('awaiting_approval'); // vencida
+    const r4 = createTask('t3', 'o', [{ id: 'k', tool: 'kill' }], tools); await tick(r4, deps(tools));
+    if (r4.steps[0]!.status === 'awaiting_approval') { approvePlan(r4, 'dono'); await tick(r4, deps(tools)); expect(r4.steps[0]!.status).not.toBe('done'); }
+    else expect(r4.steps[0]!.status).toBe('failed'); // soberana: negada direto
   });
 });

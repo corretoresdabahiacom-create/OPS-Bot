@@ -88,7 +88,7 @@ export function Dashboard({ phases }: { phases: [string, string, string][] }) {
 
 export function Approvals() {
   const { d, err, load } = useOverview(20000); const [busy, setBusy] = useState(''); const [msg, setMsg] = useState('');
-  const act = async (taskId: string, stepId: string, what: 'approve' | 'reject') => { setBusy(taskId + stepId); setMsg(''); try { await api(`/api/tasks/${taskId}/steps/${stepId}/${what}`, 'POST'); await load(); } catch (e) { setMsg((e as Error).message); } setBusy(''); };
+  const act = async (taskId: string, stepId: string, what: 'approve' | 'reject' | 'plan') => { setBusy(taskId + stepId); setMsg(''); try { await api(what === 'plan' ? `/api/tasks/${taskId}/approve-plan` : `/api/tasks/${taskId}/steps/${stepId}/${what}`, 'POST'); await load(); } catch (e) { setMsg((e as Error).message); } setBusy(''); };
   if (!d) return <Loading err={err} />;
   return (
     <div className="space-y-4 max-w-3xl">
@@ -101,8 +101,9 @@ export function Approvals() {
             <div><span className="text-neon">{a.tool}</span> <span className="text-slate-500">{a.risk}</span></div>
             <pre className="whitespace-pre-wrap break-all text-slate-300 bg-black/30 rounded p-2">{JSON.stringify(a.params, null, 2).slice(0, 900)}</pre>
             {a.reason && <div className="text-warn">{a.reason}</div>}
-            <div className="flex gap-2 pt-1">
+            <div className="flex flex-wrap gap-2 pt-1">
               <button disabled={busy === a.taskId + a.stepId} onClick={() => act(a.taskId, a.stepId, 'approve')} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid">✓ Aprovar (uso único)</button>
+              <button disabled={busy === a.taskId + a.stepId} onClick={() => act(a.taskId, a.stepId, 'plan')} title="Aprova esta e todas as etapas que faltam deste plano (vale 2 horas; ações soberanas continuam pedindo)" className="px-4 py-2 rounded-lg border-2 border-acid text-acid font-bold">✓✓ Aprovar o plano inteiro</button>
               <button disabled={busy === a.taskId + a.stepId} onClick={() => act(a.taskId, a.stepId, 'reject')} className="px-4 py-2 rounded-lg border border-alert/40 text-alert">✕ Rejeitar</button>
             </div>
           </div>

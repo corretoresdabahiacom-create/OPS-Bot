@@ -123,6 +123,16 @@ describe('API do motor', () => {
     }
     expect((await w.post('/api/system/state', { mode: 'turbo' })).status).toBe(400);
   });
+  it('aprovar o plano inteiro: uma aprovação cobre todas as etapas restantes (com auditoria); sem isso cada etapa pede a sua', async () => {
+    const w = world(); await w.ready();
+    const two = { title: 'Duas branches', idempotencyKey: 'pl', steps: [{ id: 'b1', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/a' } }, { id: 'b2', tool: 'github.branch.create', params: { repo: 'dono/app', branch: 'feat/b' }, dependsOn: ['b1'] }] };
+    const t = (await (await w.post('/api/tasks', two)).json()) as { id: string; state: string; steps: { status: string }[] };
+    expect(t.steps.map((s) => s.status)).toEqual(['awaiting_approval', 'pending']); expect(w.calls).toEqual([]);
+    const r = (await (await w.post(`/api/tasks/${t.id}/approve-plan`)).json()) as { state: string; steps: { status: string }[] };
+    expect(r.state).toBe('done'); expect(r.steps.every((s) => s.status === 'done')).toBe(true); expect(w.calls).toEqual(['create-ref', 'create-ref']);
+    expect(w.audits).toContain('task.approve.plan');
+    expect((await w.post(`/api/tasks/${t.id}/approve-plan`)).status).toBe(409); // já concluída
+  });
   it('branch que já existe é confirmada, sem erro nem duplicação', async () => {
     const w = world(); await w.ready(); w.refs.add('refs/heads/feat/x');
     const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };

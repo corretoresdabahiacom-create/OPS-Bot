@@ -196,6 +196,8 @@ function Invoke-Exe($job, $cfg, $pol) {
   $app = Get-Command ([string]$job.exe) -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $app) { throw "Executável não encontrado no PATH: $($job.exe)" }
   if (Test-InsideRoots $app.Source $cfg.roots) { throw 'O executável está dentro de uma pasta de projeto (possível troca maliciosa): bloqueado.' }
+  # .cmd/.bat (ex.: npm.cmd) passam pelo cmd.exe: caracteres especiais virariam comandos extras. Segunda trava além da política.
+  if ($app.Source -match '(?i)\.(cmd|bat)$') { foreach ($x in @($job.args)) { if ([string]$x -match '[&|<>^%!"()\r\n]') { throw "Argumento com caractere especial não permitido para $($job.exe): bloqueado." } } }
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $app.Source; $psi.Arguments = (@($job.args | ForEach-Object { Quote-Arg ([string]$_) }) -join ' ')
   $psi.WorkingDirectory = [IO.Path]::GetFullPath([string]$job.cwd); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true

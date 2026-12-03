@@ -7,7 +7,7 @@ import { allowedEndpoint, generateVapid, sendTickle, type PushSub, type VapidKey
 import { FAIL_DISABLE, FAIL_PAUSE, WINDOW_MS, assess, hardenOnly } from './watchdog';
 export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
-import { AGENTS, agentFor, approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
+import { AGENTS, agentFor, approvePlan, approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, cleanApp, siteWorkerName, type Ports } from './tools';
 import { AI_KINDS, BASE_CATALOG, DEFAULT_MEDIA_RANK, DEFAULT_RANK, KIND_LABEL, SUPPORTED, detectKind, orderBy, providerId, type AiKind, type FoundAi } from './airank';
 import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, badBaseUrl, listModels, pickModel, verifyCompat, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, verifyNeon, neonProjects, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, asText, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
@@ -1336,7 +1336,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       await aud('task.create', `${task.id}: ${task.title}`);
       return json(await runTask(env, fetcher, task, ctx), 201);
     }
-    const tk = pathname.match(/^\/api\/tasks\/([\w-]+)(?:\/(run|cancel|retry|accept|clear)|\/steps\/([\w-]+)\/(approve|reject))?$/);
+    const tk = pathname.match(/^\/api\/tasks\/([\w-]+)(?:\/(run|cancel|retry|accept|clear|approve-plan)|\/steps\/([\w-]+)\/(approve|reject))?$/);
     if (tk) {
       const task = await loadTask(env, tk[1]!);
       if (!tk[2] && !tk[3] && m === 'GET') return json(task);
@@ -1351,6 +1351,10 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       if (tk[2] === 'clear' && m === 'POST') { // limpar: só tira do painel; nada é apagado e a trilha de auditoria fica
         if (!['done', 'failed', 'intervention_required', 'cancelled', 'blocked'].includes(task.state) || task.proposed) throw new HttpError(409, 'Só dá para limpar tarefa concluída, cancelada, com falha ou bloqueada.');
         task.archived = true; await saveTask(env)(task); await aud('task.clear', `${task.id}: ${task.title}`); return json({ ok: true });
+      }
+      if (tk[2] === 'approve-plan' && m === 'POST') { // o dono aprova todas as etapas restantes de uma vez (2 h; R4 e "deny" continuam valendo)
+        await assertActive(env); let n = 0; try { n = approvePlan(task, 'owner'); } catch (e) { throw new HttpError(409, (e as Error).message); }
+        await aud('task.approve.plan', `${task.id}: ${task.title} (${n} etapas)`); await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx));
       }
       if (tk[2] === 'cancel' && m === 'POST') { cancelTask(task); await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx)); }
       if (tk[3] && m === 'POST') {
