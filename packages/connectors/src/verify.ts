@@ -40,3 +40,15 @@ export async function verifyCloudflare(token: string, f: typeof fetch): Promise<
   if (accs.length) details.push(`Conta(s): ${accs.map((x) => x.name).join(', ')}`); else warnings.push('O token não lê contas: adicione "Account · Account Settings · Read".');
   return { ok: true, details, warnings };
 }
+
+/** Neon (Postgres grátis): valida a API key lendo os projetos. Só leitura. */
+export async function neonProjects(token: string, f: typeof fetch): Promise<{ id: string; name: string }[] | null> {
+  const r = await f('https://console.neon.tech/api/v2/projects?limit=100', { headers: { authorization: `Bearer ${token}`, accept: 'application/json' } }).catch(() => null);
+  if (!r?.ok) return null;
+  return (((await r.json().catch(() => ({}))) as { projects?: { id: string; name: string }[] }).projects ?? []).map((p) => ({ id: p.id, name: p.name }));
+}
+export async function verifyNeon(token: string, f: typeof fetch): Promise<VerifyResult> {
+  const ps = await neonProjects(token, f);
+  if (!ps) return fail('API key do Neon recusada. Crie em console.neon.tech → Account settings → API keys.');
+  return { ok: true, details: [`${ps.length} projeto(s) no Neon${ps.length ? `: ${ps.map((p) => p.name).join(', ')}` : ''}`], warnings: [] };
+}

@@ -346,4 +346,18 @@ describe('Cloudflare: variáveis e secrets do Worker', () => {
     expect(b.rec?.repo).toBe('meu-user/calendario'); expect(b.rec?.workerName).toBe('calendario');
     expect(cleanApp({ name: 'Calendário', githubAccount: 'a', repo: 'outro/x', status: 'planejado' }).error).toMatch(/conta GitHub/);
   });
+  it('cleanApp: destino da migração só com dados públicos', async () => {
+    const { cleanApp } = await import('../../../apps/api/src/tools.js');
+    const ok = cleanApp({ name: 'Calendário', migrateProvider: 'neon', migrateTarget: 'calendario', migrateAccount: 'eu@mail.com', status: 'planejado' });
+    expect(ok.error).toBeUndefined(); expect(ok.rec).toMatchObject({ migrateProvider: 'neon', migrateTarget: 'calendario', migrateAccount: 'eu@mail.com' });
+    expect(cleanApp({ name: 'App', migrateProvider: 'oracle', status: 'planejado' }).error).toMatch(/migrateProvider/);
+    expect(cleanApp({ name: 'App', migrateAccount: 'napi_' + 'x'.repeat(40), status: 'planejado' }).error).toMatch(/migrateAccount/);
+  });
+  it('Neon: verifica a API key lendo os projetos (só leitura)', async () => {
+    const { verifyNeon } = await import('../../connectors/src/verify.js');
+    const f = (async (u: string, i?: RequestInit) => { expect(String(u)).toContain('console.neon.tech/api/v2/projects'); expect((i?.headers as Record<string, string>).authorization).toBe('Bearer napi_ok');
+      return new Response(JSON.stringify({ projects: [{ id: 'p1', name: 'calendario' }] }), { status: 200 }); }) as unknown as typeof fetch;
+    const r = await verifyNeon('napi_ok', f); expect(r.ok).toBe(true); expect(r.details[0]).toContain('calendario');
+    const bad = await verifyNeon('x', (async () => new Response('{}', { status: 401 })) as unknown as typeof fetch); expect(bad.ok).toBe(false);
+  });
 });

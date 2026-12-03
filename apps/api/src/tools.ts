@@ -1,6 +1,6 @@
 import { BROWSER_SOURCE, RUNNER_SOURCE } from './runner-yml';
 import type { Registry, Tool } from '@uob/engine';
-import { APP_STATUS, type AppRecord, type AppStatus } from '@uob/contracts';
+import { APP_STATUS, DB_PROVIDERS, type AppRecord, type AppStatus, type DbProvider } from '@uob/contracts';
 import { redact, rootOk, validateLeaJob, type LeaJob } from '@uob/security';
 import { BROWSER_FILE, GitHubBrowser, describePlan, validateBrowserPlan, type BrowserPlan, GitHubActionsRunner, RECIPES, RUNNER_FILE, type Recipe, MIGRATIONS, SupabaseManagement, apply, latestRun, dispatchWorkflow, migrationStatus, putGithubSecret, workersUrl } from '@uob/connectors';
 
@@ -40,13 +40,16 @@ export function cleanApp(p: Record<string, unknown>): { rec?: AppInput; error?: 
   const acc = str('supabaseAccount', 80); if (acc && !/^[\w .@+-]{2,80}$/.test(acc)) return { error: 'supabaseAccount inválido (só o rótulo ou e-mail da conta)' };
   const url = str('siteUrl', 200); if (url && !/^https:\/\/[\w.-]+(\/[\w./?=&%#-]*)?$/.test(url)) return { error: 'siteUrl inválido (https)' };
   const status = (str('status', 20) ?? 'planejado') as AppStatus; if (!APP_STATUS.includes(status)) return { error: `status inválido (${APP_STATUS.join(', ')})` };
+  const mp = str('migrateProvider', 20); if (mp && !DB_PROVIDERS.includes(mp as DbProvider)) return { error: `migrateProvider inválido (${DB_PROVIDERS.join(', ')})` };
+  const mt = str('migrateTarget', 60); if (mt && !/^[\w .-]{2,60}$/.test(mt)) return { error: 'migrateTarget inválido (nome do banco de destino: letras, números, espaço, ponto, hífen)' };
+  const ma = str('migrateAccount', 80); if (ma && (!/^[\w .@+-]{2,80}$/.test(ma) || /^[A-Za-z0-9_-]{32,}$/.test(ma))) return { error: 'migrateAccount inválido (só o rótulo ou e-mail da conta de destino)' };
   const notes = str('notes', 200);
   for (const [k, v] of Object.entries({ acc, cf })) if (v && /^[A-Za-z0-9_-]{32,}$/.test(v)) return { error: `${k === 'acc' ? 'supabaseAccount' : 'cloudflareAccount'} parece um token; informe só o rótulo ou e-mail da conta` };
-  for (const [k, v] of Object.entries({ name, repo, acc, url, notes, folder, cf, worker })) if (v && redact(v) !== v) return { error: `${k} parece conter segredo; o registro só guarda dados públicos` };
+  for (const [k, v] of Object.entries({ name, repo, acc, url, notes, folder, cf, worker, mt, ma })) if (v && redact(v) !== v) return { error: `${k} parece conter segredo; o registro só guarda dados públicos` };
   if (notes && /(senha|password|passwd|secret|token|api[_ -]?key|chave)\s*[:=]/i.test(notes)) return { error: 'notes não pode conter senhas ou chaves' };
   const id = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
   if (!id) return { error: 'name inválido' };
-  return { rec: { id, name, ...(repo && { repo }), ...(gh && { githubAccount: gh }), ...(folder && { localFolder: folder }), ...(cf && { cloudflareAccount: cf }), ...(worker && { workerName: worker }), ...(acc && { supabaseAccount: acc }), ...(ref && { supabaseRef: ref }), ...(url && { siteUrl: url }), status, ...(notes && { notes }) } };
+  return { rec: { id, name, ...(repo && { repo }), ...(gh && { githubAccount: gh }), ...(folder && { localFolder: folder }), ...(cf && { cloudflareAccount: cf }), ...(worker && { workerName: worker }), ...(acc && { supabaseAccount: acc }), ...(ref && { supabaseRef: ref }), ...(url && { siteUrl: url }), status, ...(notes && { notes }), ...(mp && { migrateProvider: mp as DbProvider }), ...(mt && { migrateTarget: mt }), ...(ma && { migrateAccount: ma }) } };
 }
 const REPO = /^[\w.-]+\/[\w.-]+$/, BRANCH = /^[\w][\w./-]{0,100}$/, REF = /^[a-z0-9]{20}$/;
 const badRepo = (p: Record<string, unknown>) => (REPO.test(String(p.repo ?? '')) && !String(p.repo).split('/').some((x) => x === '.' || x === '..') ? null : 'repo inválido (dono/nome)');

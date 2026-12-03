@@ -4,7 +4,7 @@ import { Chat } from './Chat';
 import Wizard from './Wizard';
 
 type Status = 'planejado' | 'em_construcao' | 'no_ar' | 'com_problema' | 'arquivado';
-interface AppRow { id: string; name: string; repo?: string; githubAccount?: string; localFolder?: string; cloudflareAccount?: string; workerName?: string; supabaseAccount?: string; supabaseRef?: string; siteUrl?: string; status: Status; notes?: string; updatedAt: number }
+interface AppRow { id: string; name: string; repo?: string; githubAccount?: string; localFolder?: string; cloudflareAccount?: string; workerName?: string; supabaseAccount?: string; migrateProvider?: 'supabase' | 'neon' | 'firebase'; migrateTarget?: string; migrateAccount?: string; supabaseRef?: string; siteUrl?: string; status: Status; notes?: string; updatedAt: number }
 type Draft = Partial<Omit<AppRow, 'id' | 'updatedAt'>> & { name: string };
 const STATUS: [Status, string, string][] = [['planejado', 'Planejado', 'text-slate-400'], ['em_construcao', 'Em construção', 'text-amber-300'], ['no_ar', 'No ar', 'text-acid'], ['com_problema', 'Com problema', 'text-red-400'], ['arquivado', 'Arquivado', 'text-slate-500']];
 const stLabel = (s: Status) => STATUS.find((x) => x[0] === s);
@@ -21,6 +21,9 @@ export function appErrors(d: Draft): Partial<Record<keyof Draft, string>> {
   if (v('cloudflareAccount') && !/^[\w .@+-]{2,80}$/.test(v('cloudflareAccount'))) e.cloudflareAccount = 'Só o rótulo ou e-mail da conta.';
   if (v('siteUrl') && !/^https:\/\/[\w.-]+(\/[\w./?=&%#-]*)?$/.test(v('siteUrl'))) e.siteUrl = 'Precisa começar com https:// e ser um endereço válido.';
   else if (/(^|\.)dash\.cloudflare\.com$/i.test(v('siteUrl').replace(/^https:\/\//, '').split('/')[0] ?? '')) e.siteUrl = 'Este é o painel do Cloudflare, não o site. Deixe vazio: o bot preenche depois de publicar (termina em workers.dev).';
+  if (v('migrateTarget') && !/^[\w .-]{2,60}$/.test(v('migrateTarget'))) e.migrateTarget = 'Use letras sem acento, números, espaço, ponto ou hífen.';
+  if (v('migrateAccount') && !/^[\w .@+-]{2,80}$/.test(v('migrateAccount'))) e.migrateAccount = 'Só o rótulo ou e-mail da conta.';
+  else if (/^[A-Za-z0-9_-]{32,}$/.test(v('migrateAccount'))) e.migrateAccount = 'Isto parece um token. Aqui vai só o rótulo ou e-mail; o token vai no campo de token.';
   return e;
 }
 const inp = 'w-full bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-slate-200 font-mono text-xs focus:border-neon/50 outline-none';
@@ -106,25 +109,114 @@ function Field({ label, hint, error, children }: { label: string; hint?: string;
   return <label className={`block font-mono text-xs ${error ? 'text-red-400' : 'text-slate-400'}`}>{label}{children}{error ? <span role="alert" className="block mt-1 text-[11px] text-red-400">✕ {error}</span> : hint && <span className="block mt-1 text-[11px] text-slate-500">{hint}</span>}</label>;
 }
 
-/** Cadastro mínimo de um app novo: o nome e o mínimo de cada conta. O bot cria repositório, banco e site com base no nome. Nunca guarda senhas, chaves ou tokens. */
+interface Conn { id: string; provider: string; label: string; status: string; details: string[]; warnings: string[] }
+interface SbAcc { id: string; label: string; status: string; projectCount: number; projectLimit: number }
+const same = (a?: string, b?: string) => Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
+/** Conexões já guardadas no cofre (só metadados, nunca o token). */
+function useVault() {
+  const [conns, setConns] = useState<Conn[]>([]); const [accs, setAccs] = useState<SbAcc[]>([]);
+  const reload = useCallback(async () => { try { const [c, a] = await Promise.all([api<Conn[]>('/api/connections'), api<SbAcc[]>('/api/supabase/accounts')]); setConns(c.filter((x) => x.status === 'active')); setAccs(a.filter((x) => x.status === 'active')); } catch { /* sem login ou offline */ } }, []);
+  useEffect(() => { void reload(); }, [reload]);
+  return { conns, accs, reload };
+}
+type Vault = ReturnType<typeof useVault>;
+type TokProv = 'github' | 'supabase' | 'cloudflare' | 'neon';
+const TOK_HELP: Record<TokProv, [string, string]> = {
+  github: ['https://github.com/settings/personal-access-tokens/new', 'Fine-grained token · Repository access: All repositories · Read and write: Administration, Contents, Pull requests, Workflows, Secrets, Actions (Metadata: Read).'],
+  supabase: ['https://supabase.com/dashboard/account/tokens', 'Account → Access Tokens → Generate new token (começa com sbp_).'],
+  cloudflare: ['https://dash.cloudflare.com/profile/api-tokens', 'Profile → API Tokens → Create Token → modelo "Edit Cloudflare Workers". O bot grava este token nos secrets do GitHub para o deploy automático.'],
+  neon: ['https://console.neon.tech/app/settings/api-keys', 'Account settings → API keys → Create new API key.'],
+};
+/** Campo de token: vai direto para o cofre do bot (cifrado), nunca para o registro, o chat ou o navegador depois de enviado. */
+function TokenField({ prov, account, vault }: { prov: TokProv; account?: string; vault: Vault }) {
+  const [tok, setTok] = useState(''); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<{ ok: boolean; t: string } | null>(null);
+  const found = prov === 'supabase' ? vault.accs.find((x) => same(x.label, account)) : vault.conns.find((c) => c.provider === prov && same(c.label, account));
+  const anyOf = prov === 'supabase' ? vault.accs : vault.conns.filter((c) => c.provider === prov);
+  const send = async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const label = (account ?? '').trim() || ({ github: 'GitHub', supabase: 'Supabase', cloudflare: 'Cloudflare', neon: 'Neon' } as const)[prov];
+      if (prov === 'supabase') { const r = await api<SbAcc>('/api/supabase/accounts', 'POST', { label, token: tok.trim(), projectLimit: 2 }); setMsg({ ok: true, t: `Conectado: ${r.projectCount} projeto(s) nessa conta.` }); }
+      else { const r = await api<Conn>(`/api/connections/${prov}`, 'POST', { label, token: tok.trim() }); setMsg({ ok: true, t: `Conectado. ${r.details.join(' · ')}${r.warnings.length ? ` ⚠ ${r.warnings.join(' · ')}` : ''}` }); }
+      setTok(''); await vault.reload();
+    } catch (e) { setMsg({ ok: false, t: (e as Error).message }); }
+    setBusy(false);
+  };
+  const [url, help] = TOK_HELP[prov];
+  return (
+    <div className="md:col-span-2 space-y-1">
+      <label className={`block font-mono text-xs ${msg && !msg.ok ? 'text-red-400' : 'text-slate-400'}`}>Token de acesso do bot {found ? <span className="text-acid">· ✓ já conectado ({found.label}); só preencha para trocar</span> : anyOf.length ? <span className="text-amber-300">· há {anyOf.length} conexão(ões), mas nenhuma com este nome de conta</span> : null}
+        <div className="flex gap-2 mt-1">
+          <input type="password" autoComplete="off" spellCheck={false} value={tok} onChange={(e) => setTok(e.target.value)} placeholder="Cole o token aqui (fica cifrado no cofre do bot)" className={`${inp}${msg && !msg.ok ? ' !border-red-500 bg-red-950/30' : ''}`} />
+          <button type="button" disabled={busy || tok.trim().length < 20} onClick={() => void send()} className="px-4 rounded-lg border border-plasma/40 text-plasma disabled:opacity-40 shrink-0">{busy ? 'Verificando…' : 'Conectar'}</button>
+        </div></label>
+      {msg && <div role={msg.ok ? 'status' : 'alert'} className={`font-mono text-[11px] ${msg.ok ? 'text-acid' : 'text-red-400'}`}>{msg.ok ? '✓' : '✕'} {msg.t}</div>}
+      <div className="font-mono text-[11px] text-slate-500">Onde criar: <a href={url} target="_blank" rel="noreferrer noopener" className="text-plasma underline">{url.replace('https://', '')}</a> · {help}</div>
+    </div>);
+}
+/** Projetos que a conta já tem (Supabase ou Neon), para o usuário saber quantos e quais. */
+function Projects({ prov, account, vault }: { prov: 'supabase' | 'neon'; account?: string; vault: Vault }) {
+  const [names, setNames] = useState<string[] | null>(null); const [err, setErr] = useState('');
+  const sb = prov === 'supabase' ? vault.accs.find((x) => same(x.label, account)) : undefined;
+  const ne = prov === 'neon' ? vault.conns.find((c) => c.provider === 'neon' && same(c.label, account)) : undefined;
+  const key = sb?.id ?? ne?.id ?? '';
+  useEffect(() => { setNames(null); setErr(''); if (!key) return;
+    void (prov === 'supabase' ? api<{ name: string; status: string }[]>(`/api/supabase/accounts/${key}/projects`).then((r) => r.map((p) => `${p.name}${/INACTIVE|PAUSED/i.test(p.status) ? ' (pausado)' : ''}`)) : api<{ projects: { name: string }[] }>(`/api/connections/${key}/targets`).then((r) => r.projects.map((p) => p.name)))
+      .then(setNames).catch((e: Error) => setErr(e.message)); }, [key, prov]);
+  if (!key) return account ? <div className="md:col-span-2 font-mono text-[11px] text-slate-500">Conecte o token desta conta para ver os projetos que ela já tem.</div> : null;
+  if (err) return <div className="md:col-span-2 font-mono text-[11px] text-red-400">✕ {err}</div>;
+  if (!names) return <div className="md:col-span-2 font-mono text-[11px] text-slate-500 animate-pulse">Lendo os projetos…</div>;
+  const full = prov === 'supabase' && sb && names.length >= sb.projectLimit;
+  return <div className={`md:col-span-2 font-mono text-[11px] ${full ? 'text-amber-300' : 'text-acid'}`}>{names.length} projeto(s) nesta conta{names.length ? `: ${names.join(', ')}` : ''}.{full ? ' O plano grátis permite 2: para um app novo, use um destes ou outra conta.' : ''}</div>;
+}
+
+/** Migração do banco: DE (o banco atual do app, sem token) → PARA (destino escolhido, com conta e token). */
+function MigrateBox({ value, set, vault }: { value: Draft; set: (k: keyof Draft, v: string) => void; vault: Vault }) {
+  const er = appErrors(value); const cls = (k: keyof Draft) => `${inp} mt-1${er[k] ? ' !border-red-500 bg-red-950/30' : ''}`;
+  const p = value.migrateProvider ?? '';
+  const from = value.supabaseRef ? `Supabase · projeto ${value.supabaseRef}${value.supabaseAccount ? ` · conta ${value.supabaseAccount}` : ''}` : value.supabaseAccount ? `Supabase · conta ${value.supabaseAccount} · projeto do app (o bot preenche ao criar)` : 'O banco atual do app (o bot preenche ao criar)';
+  return (
+    <>
+      <Field label="DE: banco de dados atual do app" hint="É o banco do próprio app: o bot já tem acesso, não precisa de token."><input className={`${inp} mt-1`} value={from} disabled /></Field>
+      <Field label="PARA: onde o banco vai ficar" hint="Deixe em branco se não quer migrar."><select className={`${inp} mt-1`} value={p} onChange={(e) => set('migrateProvider', e.target.value)}><option value="">Não migrar</option><option value="supabase">Supabase (Postgres, grátis: 2 projetos)</option><option value="neon">Neon (Postgres, grátis)</option><option value="firebase">Firebase (Firestore, grátis)</option></select></Field>
+      {p === 'firebase' && <div className="md:col-span-2 rounded-lg border border-amber-400/40 bg-amber-950/20 p-2 font-mono text-[11px] text-amber-300">Firebase guarda os dados em documentos (não em tabelas), então a cópia não é direta, e o acesso do bot é por um arquivo de conta de serviço, não por um token curto. Por isso o bot ainda não migra para o Firebase. Para Postgres grátis, prefira Supabase ou Neon.</div>}
+      {(p === 'supabase' || p === 'neon') && <>
+        <Field label="PARA: nome do banco (projeto) de destino" hint="Se não existir, o bot propõe criar com este nome." error={er.migrateTarget}><input className={cls('migrateTarget')} value={value.migrateTarget ?? ''} maxLength={60} onChange={(e) => set('migrateTarget', e.target.value)} placeholder={slugId(value.name) || 'meu-app'} /></Field>
+        <Field label="PARA: conta de destino (rótulo ou e-mail)" error={er.migrateAccount}><input className={cls('migrateAccount')} value={value.migrateAccount ?? ''} maxLength={80} onChange={(e) => set('migrateAccount', e.target.value)} /></Field>
+        <TokenField prov={p} account={value.migrateAccount} vault={vault} />
+        <Projects prov={p} account={value.migrateAccount} vault={vault} />
+      </>}
+    </>);
+}
+
+/** Cadastro de um app novo: o nome é a referência para GitHub, Supabase e Cloudflare; cada parte tem o seu token. Tokens vão para o cofre, nunca para o registro. */
 function AppForm({ value, onChange }: { value: Draft; onChange: (d: Draft) => void }) {
   const set = (k: keyof Draft, v: string) => onChange({ ...value, [k]: v });
   const er = appErrors(value); const cls = (k: keyof Draft) => `${inp} mt-1${er[k] ? ' !border-red-500 bg-red-950/30' : ''}`;
-  const slug = slugId(value.name);
-  const grp = (t: string) => <h3 className="md:col-span-2 font-mono text-[11px] text-slate-500 tracking-widest pt-2">{t}</h3>;
+  const slug = slugId(value.name); const vault = useVault();
+  const grp = (t: string) => <h3 className="md:col-span-2 font-mono text-[11px] text-neon/80 tracking-widest pt-3 border-t border-white/5">{t}</h3>;
   return (
     <div className="grid gap-3 md:grid-cols-2">
-      <div className="md:col-span-2"><Field label="Nome do app *" hint={slug ? `O bot cria tudo com base neste nome: repositório ${(value.githubAccount || 'seu-usuario')}/${slug}, site ${slug}.` : 'O bot cria repositório, banco e site com base neste nome.'} error={er.name}><input className={cls('name')} value={value.name} maxLength={60} onChange={(e) => set('name', e.target.value)} placeholder="Ex.: Calendário de Aulas" /></Field></div>
-      {grp('GITHUB · O MÍNIMO PARA CRIAR O REPOSITÓRIO')}
-      <Field label="Usuário do GitHub" hint="Só o nome de usuário. O repositório recebe o nome do app." error={er.githubAccount}><input className={cls('githubAccount')} value={value.githubAccount ?? ''} maxLength={39} onChange={(e) => set('githubAccount', e.target.value)} placeholder="corretoresdabahiacom-create" /></Field>
-      {grp('SUPABASE · O MÍNIMO PARA O BANCO')}
+      <div className="md:col-span-2"><Field label="Nome do app *" hint={slug ? `Referência para tudo: repositório ${(value.githubAccount || 'seu-usuario')}/${slug} · banco ${slug} · site ${slug}.` : 'Referência para o repositório, o banco e o site.'} error={er.name}><input className={cls('name')} value={value.name} maxLength={60} onChange={(e) => set('name', e.target.value)} placeholder="Ex.: Calendário de Aulas" /></Field></div>
+      {grp('GITHUB · REPOSITÓRIO')}
+      <Field label="Usuário do GitHub" hint={`O bot cria o repositório ${slug ? `"${slug}"` : 'com o nome do app'} nesta conta.`} error={er.githubAccount}><input className={cls('githubAccount')} value={value.githubAccount ?? ''} maxLength={39} onChange={(e) => set('githubAccount', e.target.value)} placeholder="corretoresdabahiacom-create" /></Field>
+      <div />
+      <TokenField prov="github" account={value.githubAccount} vault={vault} />
+      {grp('SUPABASE · BANCO E LOGIN')}
       <Field label="Conta Supabase (rótulo ou e-mail)" hint="Opcional se o app não usa banco. A senha nunca é guardada." error={er.supabaseAccount}><input className={cls('supabaseAccount')} value={value.supabaseAccount ?? ''} maxLength={80} onChange={(e) => set('supabaseAccount', e.target.value)} /></Field>
-      {grp('CLOUDFLARE · O MÍNIMO PARA PUBLICAR O SITE')}
-      <Field label="Conta Cloudflare (rótulo, e-mail ou ID)" hint="O nome do Worker e o endereço do site o bot define a partir do nome do app." error={er.cloudflareAccount}><input className={cls('cloudflareAccount')} value={value.cloudflareAccount ?? ''} maxLength={80} onChange={(e) => set('cloudflareAccount', e.target.value)} /></Field>
+      <div />
+      <TokenField prov="supabase" account={value.supabaseAccount} vault={vault} />
+      <Projects prov="supabase" account={value.supabaseAccount} vault={vault} />
+      {grp('CLOUDFLARE · PUBLICAÇÃO DO SITE')}
+      <Field label="Conta Cloudflare (rótulo, e-mail ou ID)" hint={`O site sai como ${slug || 'nome-do-app'}.<sua-conta>.workers.dev.`} error={er.cloudflareAccount}><input className={cls('cloudflareAccount')} value={value.cloudflareAccount ?? ''} maxLength={80} onChange={(e) => set('cloudflareAccount', e.target.value)} /></Field>
+      <div />
+      <TokenField prov="cloudflare" account={value.cloudflareAccount} vault={vault} />
+      {grp('BANCO DE DADOS · MIGRAR (OPCIONAL)')}
+      <MigrateBox value={value} set={set} vault={vault} />
     </div>);
 }
 
-const SECTIONS: [string, string][] = [['conexoes', 'Conexões (tokens)'], ['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['preparo', 'Preparo para deploy']];
+const SECTIONS: [string, string][] = [['conexoes', 'Conexões (tokens)'], ['registro', 'Registro'], ['banco', 'Banco (Supabase)'], ['pc', 'Pasta no computador'], ['site', 'Cloudflare e publicação'], ['migrar', 'Migrar banco'], ['preparo', 'Preparo para deploy']];
 
 /** Planilha do app: cabeçalho com botões que expandem/recolhem cada parte do registro e, logo abaixo, o chat só deste app. */
 function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row: AppRow; devs: Dev[]; roots: string[] | null; reload: () => Promise<void>; onSave: (d: Draft) => Promise<void>; onRemove: () => void; onClose: () => void }) {
@@ -177,6 +269,7 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
               <CfCheck />
               <Field label="Endereço do site (https)"><input className={`${inp} mt-1`} value={draft.siteUrl ?? ''} maxLength={200} onChange={(e) => setDraft({ ...draft, siteUrl: e.target.value })} /></Field>
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
+            {show('migrar') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">BANCO DE DADOS · MIGRAR</h3><div className="grid gap-3 md:grid-cols-2"><MigrateSheet draft={draft} setDraft={setDraft} /></div><p className="font-mono text-[11px] text-slate-500">Salve o registro e peça no chat: "migre o banco". O bot mostra o plano e cada etapa pede a sua aprovação.</p></div>}
             {show('preparo') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PREPARO PARA DEPLOY AUTOMÁTICO</h3><Preparo appId={row.id} /></div>}
             <div className="flex flex-wrap gap-2 font-mono text-xs">
               <button disabled={busy || !dirty || Object.keys(appErrors(draft)).length > 0} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
@@ -190,6 +283,11 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
         </div>
       </div>
     </section>);
+}
+
+function MigrateSheet({ draft, setDraft }: { draft: Draft; setDraft: (d: Draft) => void }) {
+  const vault = useVault();
+  return <MigrateBox value={draft} set={(k, v) => setDraft({ ...draft, [k]: v })} vault={vault} />;
 }
 
 function AppFormPc({ draft, setDraft, roots, devs, reload, saved }: { draft: Draft; setDraft: (d: Draft) => void; roots: string[] | null; devs: Dev[]; reload: () => Promise<void>; saved?: string }) {
@@ -239,7 +337,7 @@ export function Apps() {
             <button disabled={busy || novo.name.trim().length < 2 || Object.keys(appErrors(novo)).length > 0} onClick={() => { setBusy(true); void save({ ...novo, name: novo.name.trim() }).then(() => { setSel(slugId(novo.name.trim())); setNovo(null); }).catch(() => undefined).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid disabled:opacity-40">Salvar e abrir o app</button>
             {Object.keys(appErrors(novo)).length > 0 && <span role="alert" className="self-center text-red-400">✕ Corrija os campos em vermelho para salvar.</span>}
           </div>
-          <p className="font-mono text-[11px] text-slate-400">Os tokens (GitHub, Supabase, Cloudflare) não entram aqui: cole-os uma vez no botão <b className="text-plasma">Conexões</b>, no topo de Meus Apps. </p>
+          <p className="font-mono text-[11px] text-slate-400">Cada token vai direto para o cofre do bot, cifrado, quando você clica em Conectar. Ele não fica no registro do app nem no chat. </p>
           <p className="font-mono text-[11px] text-slate-500">Depois de salvar, abre a tela própria do app: lá você completa os dados, conecta os tokens e pede no chat para o bot criar repositório, banco e site. Cada etapa pede a sua aprovação.</p>
         </section>)}
       {err && <div role="alert" className="font-mono text-xs text-red-400">{err}</div>}

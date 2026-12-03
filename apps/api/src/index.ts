@@ -9,7 +9,7 @@ export { SovereignDO };
 import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { AGENTS, agentFor, approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, cleanApp, siteWorkerName, type Ports } from './tools';
-import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, asText, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
+import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, verifyNeon, neonProjects, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, asText, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, POLLINATIONS_RE, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifyPollinations, verifySegmind, type MediaProvider } from '@uob/connectors';
 
 export interface KV {
@@ -855,7 +855,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
 
     /* ── GitHub / Cloudflare: valida o token, cifra no cofre, guarda só metadados ── */
     if (pathname === '/api/connections' && m === 'GET') return json(await readAll<ProviderConnection>(env, 'meta:conn:'));
-    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface|segmind|pollinations)$/);
+    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|neon|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface|segmind|pollinations)$/);
     if (prov && m === 'POST') {
       const provider = prov[1] as ProviderConnection['provider'];
       const b = await body<{ label?: string; token?: string; repo?: string }>(req);
@@ -864,8 +864,8 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       const label = String(b.label ?? '').trim().slice(0, 60) || (provider === 'github' ? 'GitHub' : provider === 'cloudflare' ? 'Cloudflare' : provider === 'anthropic' ? 'Claude API' : provider);
       if (provider === 'segmind' && !SEGMIND_RE.test(token)) throw new HttpError(400, 'Chave da Segmind inválida (começa com SG_).');
       if (provider === 'pollinations' && !POLLINATIONS_RE.test(token)) throw new HttpError(400, 'Chave da Pollinations inválida (começa com sk_ ou pk_).');
-      if (provider !== 'github' && provider !== 'cloudflare' && provider !== 'segmind' && provider !== 'pollinations' && !isProviderKey(provider, token)) throw new HttpError(400, provider === 'anthropic' ? 'Chave inválida: a da Claude API começa com sk-ant-.' : `Chave inválida para ${provider}: confira se copiou inteira, do provedor certo.`);
-      const v = provider === 'github' ? await verifyGithub(token, b.repo?.trim() || undefined, fetcher) : provider === 'anthropic' ? await verifyAnthropic(token, fetcher) : provider === 'cloudflare' ? await verifyCloudflare(token, fetcher) : provider === 'segmind' ? await verifySegmind(token, fetcher) : provider === 'pollinations' ? await verifyPollinations(token, fetcher) : await verifyProviderKey(provider, token, fetcher);
+      if (provider !== 'github' && provider !== 'cloudflare' && provider !== 'neon' && provider !== 'segmind' && provider !== 'pollinations' && !isProviderKey(provider, token)) throw new HttpError(400, provider === 'anthropic' ? 'Chave inválida: a da Claude API começa com sk-ant-.' : `Chave inválida para ${provider}: confira se copiou inteira, do provedor certo.`);
+      const v = provider === 'neon' ? await verifyNeon(token, fetcher) : provider === 'github' ? await verifyGithub(token, b.repo?.trim() || undefined, fetcher) : provider === 'anthropic' ? await verifyAnthropic(token, fetcher) : provider === 'cloudflare' ? await verifyCloudflare(token, fetcher) : provider === 'segmind' ? await verifySegmind(token, fetcher) : provider === 'pollinations' ? await verifyPollinations(token, fetcher) : await verifyProviderKey(provider, token, fetcher);
       if (!v.ok) throw new HttpError(400, v.error ?? 'Token recusado.');
       const id = crypto.randomUUID();
       await env.VAULT.put(`secret:conn:${id}`, await seal(token, requireVault(env), id));
@@ -876,12 +876,13 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
     }
     const tgt = pathname.match(/^\/api\/connections\/([\w-]+)\/targets$/);
     if (tgt && m === 'GET') {
-      if (!['github', 'cloudflare'].includes((JSON.parse((await env.VAULT.get(`meta:conn:${tgt[1]}`)) ?? '{}') as ProviderConnection).provider)) throw new HttpError(400, 'Essa conexão não tem alvos.');
+      if (!['github', 'cloudflare', 'neon'].includes((JSON.parse((await env.VAULT.get(`meta:conn:${tgt[1]}`)) ?? '{}') as ProviderConnection).provider)) throw new HttpError(400, 'Essa conexão não tem alvos.');
       const raw = await env.VAULT.get(`meta:conn:${tgt[1]}`);
       if (!raw) throw new HttpError(404, 'Conexão não encontrada.');
       const prov = (JSON.parse(raw) as ProviderConnection).provider;
       const { token } = await connToken(env, prov, tgt[1]);
       if (prov === 'cloudflare') return json({ accounts: await cloudflareAccounts(token, fetcher) });
+      if (prov === 'neon') { const ps = await neonProjects(token, fetcher); if (!ps) throw new HttpError(400, 'O Neon recusou a listagem.'); return json({ projects: ps }); }
       const r = await fetcher('https://api.github.com/user/repos?per_page=100&sort=updated', { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'uob' } });
       if (!r.ok) throw new HttpError(400, `GitHub recusou a listagem (${r.status}).`);
       return json({ repos: ((await r.json()) as { full_name: string; permissions?: { push?: boolean } }[]).map((x) => ({ name: x.full_name, push: Boolean(x.permissions?.push) })) });

@@ -87,12 +87,15 @@ export interface ProjectBinding { projectId: string; accountId: string; projectR
 
 /* ───────── Assistente de Conexões ───────── */
 export interface ProviderConnection {
-  id: string; provider: 'github' | 'cloudflare' | 'anthropic' | 'gemini' | 'groq' | 'openrouter' | 'deepseek' | 'openai' | 'mistral' | 'huggingface' | 'pollinations' | 'segmind'; label: string;
+  id: string; provider: 'github' | 'cloudflare' | 'anthropic' | 'gemini' | 'groq' | 'openrouter' | 'deepseek' | 'openai' | 'mistral' | 'huggingface' | 'pollinations' | 'segmind' | 'neon'; label: string;
   status: 'active' | 'invalid' | 'revoked'; details: string[]; warnings: string[]; lastCheckedAt: number; repo?: string;
 }
 export interface MigrationStatus { name: string; state: 'applied' | 'adopted' | 'pending' | 'diverged' }
 
 /** Registro de app: SOMENTE dados públicos. Nunca senhas, chaves ou tokens. */
 export type AppStatus = 'planejado' | 'em_construcao' | 'no_ar' | 'com_problema' | 'arquivado';
-export interface AppRecord { id: string; name: string; repo?: string; githubAccount?: string; localFolder?: string; cloudflareAccount?: string; workerName?: string; supabaseAccount?: string; supabaseRef?: string; siteUrl?: string; status: AppStatus; notes?: string; createdAt: number; updatedAt: number }
+export interface AppRecord { id: string; name: string; repo?: string; githubAccount?: string; localFolder?: string; cloudflareAccount?: string; workerName?: string; supabaseAccount?: string; supabaseRef?: string; siteUrl?: string; status: AppStatus; notes?: string; migrateProvider?: DbProvider; migrateTarget?: string; migrateAccount?: string; createdAt: number; updatedAt: number }
+/** Bancos gratuitos para onde o bot pode migrar os dados de um app. */
+export type DbProvider = 'supabase' | 'neon' | 'firebase';
+export const DB_PROVIDERS: DbProvider[] = ['supabase', 'neon', 'firebase'];
 export const APP_STATUS: AppStatus[] = ['planejado', 'em_construcao', 'no_ar', 'com_problema', 'arquivado'];
