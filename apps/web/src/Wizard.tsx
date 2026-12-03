@@ -32,7 +32,7 @@ export default function Wizard() {
   const [gh, setGh] = useState({ token: '', repo: 'corretoresdabahiacom-create/OPS-Bot' });
   const [cf, setCf] = useState({ label: '', token: '' });
   const [ghLabel, setGhLabel] = useState('');
-  const [selGh, setSelGh] = useState(''); const [repos, setRepos] = useState<{ name: string; push: boolean }[]>([]); const [selRepo, setSelRepo] = useState('');
+  const [selGh, setSelGh] = useState('');
   const [selCf, setSelCf] = useState(''); const [cfAccs, setCfAccs] = useState<{ id: string; name: string }[]>([]); const [selCfAcc, setSelCfAcc] = useState('');
   const [selSb, setSelSb] = useState('');
 
@@ -53,32 +53,12 @@ export default function Wizard() {
   const cfConns = conns.filter((c) => c.provider === 'cloudflare' && c.status === 'active');
   useEffect(() => { if (!ghConns.some((c) => c.id === selGh)) setSelGh(ghConns[0]?.id ?? ''); }, [conns]);
   useEffect(() => { if (!cfConns.some((c) => c.id === selCf)) setSelCf(cfConns[0]?.id ?? ''); }, [conns]);
-  useEffect(() => { setRepos([]); setSelRepo(''); if (selGh) run(async () => { const r = (await api<{ repos: { name: string; push: boolean }[] }>(`/api/connections/${selGh}/targets`)).repos; setRepos(r); setSelRepo((ghConns.find((c) => c.id === selGh)?.repo && r.find((x) => x.name === ghConns.find((c) => c.id === selGh)!.repo)?.name) || r.find((x) => x.name.toLowerCase() === gh.repo.toLowerCase())?.name || r.find((x) => x.push)?.name || r[0]?.name || ''); }); }, [selGh]);
   useEffect(() => { setCfAccs([]); setSelCfAcc(''); if (selCf) run(async () => { const a = (await api<{ accounts: { id: string; name: string }[] }>(`/api/connections/${selCf}/targets`)).accounts; setCfAccs(a); setSelCfAcc(a.length === 1 ? a[0]!.id : ''); }); }, [selCf]);
   useEffect(() => { if (!active.some((a) => a.id === selSb)) setSelSb(active[0]?.id ?? ''); }, [accounts]);
   const gOk = conns.some((c) => c.provider === 'github' && c.status === 'active');
   const cOk = conns.some((c) => c.provider === 'cloudflare' && c.status === 'active');
   const pending = mig?.filter((m) => m.state === 'pending' || m.state === 'adopted').length ?? 0;
   const dbOk = mig !== null && mig.every((m) => m.state === 'applied');
-  const [pub, setPub] = useState<{ phase: 'idle' | 'running' | 'done' | 'failed'; text: string; url?: string; dash?: string; logUrl?: string | null }>({ phase: 'idle', text: '' });
-  const publish = async () => {
-    setPub({ phase: 'running', text: 'Gravando secrets no GitHub e iniciando o deploy…' });
-    try {
-      const { since } = await api<{ since: number }>('/api/publish/start', 'POST', { githubId: selGh, repo: selRepo, cloudflareId: selCf, cloudflareAccountId: selCfAcc || undefined });
-      for (let i = 0; i < 90; i++) {
-        await new Promise((r) => setTimeout(r, 4000));
-        const st = await api<{ status: string; conclusion: string | null; url: string | null }>(`/api/publish/status?since=${since}&githubId=${selGh}&repo=${encodeURIComponent(selRepo)}`);
-        setPub({ phase: 'running', text: `Deploy: ${st.status === 'none' ? 'aguardando início' : st.status}…`, logUrl: st.url });
-        if (st.status === 'completed') {
-          if (st.conclusion !== 'success') throw new Error(`O deploy terminou com "${st.conclusion}". Veja o log: ${st.url}`);
-          const f = await api<{ url: string; dashboardUrl: string }>('/api/publish/finish', 'POST', { cloudflareId: selCf, cloudflareAccountId: selCfAcc || undefined, supabaseAccountId: selSb || undefined });
-          setPub({ phase: 'done', text: 'Publicado e login liberado nesse endereço.', url: f.url, dash: f.dashboardUrl, logUrl: st.url });
-          return;
-        }
-      }
-      throw new Error('O deploy demorou demais; veja a aba Actions do GitHub.');
-    } catch (e) { setPub({ phase: 'failed', text: (e as Error).message }); }
-  };
   const total = 4, done = [active.length > 0, dbOk, gOk, cOk].filter(Boolean).length;
 
   return (
@@ -137,7 +117,6 @@ export default function Wizard() {
           <li>Cole abaixo. Não use token "classic" nem de outra conta.</li>
         </ol>
         <ConnList items={ghConns} selected={selGh} onSelect={setSelGh} onRevoke={(id) => run(async () => { await api(`/api/connections/${id}`, 'DELETE'); await load(); }, 'Revogado.')} />
-        {repos.length > 0 && <label className="flex flex-col gap-1">Repositório do PRÓPRIO bot (só para republicá-lo; apps ficam em Meus Apps)<select value={selRepo} onChange={(e) => setSelRepo(e.target.value)}>{repos.map((r) => <option key={r.name} value={r.name}>{r.name}{r.push ? '' : ' (sem permissão de escrita)'}</option>)}</select></label>}
         <div className="grid md:grid-cols-3 gap-3 items-end border-t border-white/5 pt-3">
           <label className="flex flex-col gap-1">{ghConns.length ? 'Adicionar outra conta — nome' : 'Nome da conta'}<input value={ghLabel} placeholder="GitHub pessoal" onChange={(e) => setGhLabel(e.target.value)} /></label>
           <label className="flex flex-col gap-1">Token<input type="password" autoComplete="off" value={gh.token} onChange={(e) => setGh({ ...gh, token: e.target.value })} /></label>
@@ -160,15 +139,6 @@ export default function Wizard() {
         </div>
       </Step>
 
-      <Step n={5} done={pub.phase === 'done'} title="Republicar o próprio bot (opcional)">
-        <p className="text-amber-300">Não é necessário para criar apps. Este botão atualiza só o próprio OPS Bot. Para publicar um app: Meus Apps → escolha o app → chat → "publique o site".</p>
-        <p className="text-slate-400">Com GitHub e Cloudflare conectados, o bot grava os secrets no repositório, dispara o deploy, descobre o endereço e libera o login nele no Supabase. Depois, cada mudança no GitHub se publica sozinha.</p>
-        {active.length > 1 && <label className="flex flex-col gap-1">Conta Supabase do login do bot<select value={selSb} onChange={(e) => setSelSb(e.target.value)}>{active.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}</select></label>}
-        <button disabled={!gOk || !cOk || !selRepo || (cfAccs.length > 1 && !selCfAcc) || pub.phase === 'running'} onClick={publish} className="px-5 py-2.5 rounded-lg border border-acid/40 text-acid hover:bg-acid/10 disabled:opacity-30">{pub.phase === 'running' ? 'Publicando…' : 'Publicar na Cloudflare'}</button>
-        {pub.text && <p className={pub.phase === 'failed' ? 'text-alert' : 'text-slate-300'}>{pub.text}</p>}
-        {pub.url && <p className="text-acid">Seu bot: <Link href={pub.url}>{pub.url}</Link></p>}
-        {pub.dash && <p className="text-slate-300">Projeto na Cloudflare: <Link href={pub.dash}>{pub.dash}</Link></p>}
-      </Step>
     </div>
   );
 }
