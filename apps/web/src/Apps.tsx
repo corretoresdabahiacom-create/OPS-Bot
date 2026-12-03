@@ -93,15 +93,23 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   return <label className="block font-mono text-xs text-slate-400">{label}{children}{hint && <span className="block mt-1 text-[11px] text-slate-500">{hint}</span>}</label>;
 }
 
+/** Mensagem de erro do campo Repositório (vazio = ok). Espelha a validação do servidor (cleanApp). */
+export function repoProblem(repo?: string, account?: string): string | null {
+  const r = (repo ?? '').trim(); if (!r) return null;
+  if (!/^[\w.-]+\/[\w.-]+$/.test(r)) return '✕ Use o formato dono/nome (ex.: corretoresdabahiacom-create/meu-app) ou deixe em branco.';
+  const a = (account ?? '').trim(); if (a && r.split('/')[0]!.toLowerCase() !== a.toLowerCase()) return `✕ O dono do repositório precisa ser a conta GitHub informada (${a}).`;
+  return null;
+}
 /** Formulário completo do app: usado no cadastro de um app novo e na edição. Nunca guarda senhas, chaves ou tokens. */
 function AppForm({ value, onChange, lockName, roots }: { value: Draft; onChange: (d: Draft) => void; lockName?: boolean; roots: string[] | null }) {
   const set = (k: keyof Draft, v: string) => onChange({ ...value, [k]: v });
   const covered = value.localFolder && roots ? inside(value.localFolder, roots) : null;
+  const repoMsg = repoProblem(value.repo, value.githubAccount);
   return (
     <div className="grid gap-3 md:grid-cols-2">
       <Field label="Nome do app *"><input className={`${inp} mt-1`} value={value.name} disabled={lockName} maxLength={60} onChange={(e) => set('name', e.target.value)} placeholder="Ex.: Cadastro de Clientes" /></Field>
       <Field label="Conta GitHub (usuário)" hint="Só o nome de usuário, ex.: corretoresdabahiacom-create"><input className={`${inp} mt-1`} value={value.githubAccount ?? ''} maxLength={39} onChange={(e) => set('githubAccount', e.target.value)} /></Field>
-      <Field label="Repositório (dono/nome)"><input className={`${inp} mt-1`} value={value.repo ?? ''} maxLength={120} onChange={(e) => set('repo', e.target.value)} placeholder="dono/nome-do-repo" /></Field>
+      <Field label="Repositório (dono/nome)" hint={repoMsg ?? 'Pode deixar em branco: o bot cria o repositório e preenche.'}><input className={`${inp} mt-1`} value={value.repo ?? ''} maxLength={120} onChange={(e) => set('repo', e.target.value)} placeholder="dono/nome-do-repo" /></Field>
       <Field label="Conta Supabase (rótulo ou e-mail)" hint="Só o rótulo. A senha nunca é guardada aqui."><input className={`${inp} mt-1`} value={value.supabaseAccount ?? ''} maxLength={80} onChange={(e) => set('supabaseAccount', e.target.value)} /></Field>
       <Field label="Pasta do projeto no computador" hint={covered === true ? '✓ Dentro de uma pasta autorizada do Executor Local (PowerShell).' : covered === false ? '✕ Ainda não autorizada: depois de salvar, abra a planilha do app (seção Pasta no computador) e autorize com 1 clique.' : 'Caminho completo, ex.: C:\\Projetos\\app. O bot só usa o PowerShell dentro dela.'}><input className={`${inp} mt-1`} value={value.localFolder ?? ''} maxLength={200} onChange={(e) => set('localFolder', e.target.value)} placeholder="C:\Projetos\meu-app" /></Field>
       <Field label="Conta Cloudflare (rótulo ou e-mail)" hint="Só o rótulo. O token fica no cofre do bot."><input className={`${inp} mt-1`} value={value.cloudflareAccount ?? ''} maxLength={80} onChange={(e) => set('cloudflareAccount', e.target.value)} /></Field>
@@ -146,7 +154,7 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
                 <Field label="Nome"><input className={`${inp} mt-1`} value={draft.name} disabled /></Field>
                 <Field label="Status"><select className={`${inp} mt-1`} value={draft.status ?? 'planejado'} onChange={(e) => setDraft({ ...draft, status: e.target.value as Status })}>{STATUS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
                 <Field label="Conta GitHub (usuário)"><input className={`${inp} mt-1`} value={draft.githubAccount ?? ''} maxLength={39} onChange={(e) => setDraft({ ...draft, githubAccount: e.target.value })} /></Field>
-                <Field label="Repositório (dono/nome)"><input className={`${inp} mt-1`} value={draft.repo ?? ''} maxLength={120} onChange={(e) => setDraft({ ...draft, repo: e.target.value })} /></Field>
+                <Field label="Repositório (dono/nome)" hint={repoProblem(draft.repo, draft.githubAccount) ?? undefined}><input className={`${inp} mt-1`} value={draft.repo ?? ''} maxLength={120} onChange={(e) => setDraft({ ...draft, repo: e.target.value })} /></Field>
                 <div className="md:col-span-2"><Field label="Observações (sem senhas ou chaves)"><input className={`${inp} mt-1`} value={draft.notes ?? ''} maxLength={200} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} /></Field></div>
               </div></div>}
             {show('banco') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">BANCO (SUPABASE)</h3>
@@ -166,7 +174,7 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
             {show('preparo') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PREPARO PARA DEPLOY AUTOMÁTICO</h3><Preparo appId={row.id} /></div>}
             <div className="flex flex-wrap gap-2 font-mono text-xs">
-              <button disabled={busy || !dirty} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
+              <button disabled={busy || !dirty || repoProblem(draft.repo, draft.githubAccount) !== null} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
               <button onClick={onRemove} className="px-3 py-2 rounded-lg border border-red-400/40 text-red-400">Remover do registro</button>
             </div>
           </div>)}
@@ -220,7 +228,7 @@ export function Apps() {
           <h2 className="font-display text-sm tracking-[.2em] text-neon">NOVO APP · CADASTRO COMPLETO</h2>
           <AppForm value={novo} onChange={setNovo} roots={roots} />
           <div className="flex gap-2 font-mono text-xs">
-            <button disabled={busy || novo.name.trim().length < 2} onClick={() => { setBusy(true); void save({ ...novo, name: novo.name.trim() }).then(() => { setSel(novo.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')); setNovo(null); }).catch(() => undefined).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid disabled:opacity-40">Salvar e abrir a planilha</button>
+            <button disabled={busy || novo.name.trim().length < 2 || repoProblem(novo.repo, novo.githubAccount) !== null} onClick={() => { setBusy(true); void save({ ...novo, name: novo.name.trim() }).then(() => { setSel(novo.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')); setNovo(null); }).catch(() => undefined).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid disabled:opacity-40">Salvar e abrir a planilha</button>
           </div>
           <p className="font-mono text-[11px] text-slate-500">Depois de salvar, peça no chat do app para criar o repositório, o banco e o site: o bot pergunta o que faltar e você aprova cada etapa.</p>
         </section>)}

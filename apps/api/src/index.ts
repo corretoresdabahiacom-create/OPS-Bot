@@ -899,7 +899,12 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
 
 
     /* ── Publicação: o bot faz os passos que antes eram manuais ── */
-    const repoOk = (r: string | undefined): string => { if (!r || !/^[\w.-]+\/[\w.-]+$/.test(r) || r.split('/').some((x) => x === '.' || x === '..')) throw new HttpError(400, 'Escolha o repositório (dono/nome).'); return r; };
+    const repoOk = (r: string | undefined): string => {
+      if (!r || !/^[\w.-]+\/[\w.-]+$/.test(r) || r.split('/').some((x) => x === '.' || x === '..')) throw new HttpError(400, 'Escolha o repositório (dono/nome).');
+      // Este fluxo republica o PRÓPRIO bot (usa o deploy.yml dele). Projetos de apps são publicados pelo chat do app (project.deploy).
+      if (env.SELF_REPO && r.toLowerCase() !== env.SELF_REPO.toLowerCase()) throw new HttpError(400, `Este botão republica só o próprio bot (${env.SELF_REPO}). Para publicar um app, abra Meus Apps, escolha o app e peça no chat: "publique o site".`);
+      return r;
+    };
     if (pathname === '/api/publish/start' && m === 'POST') {
       const b = await body<{ githubId?: string; repo?: string; cloudflareId?: string; cloudflareAccountId?: string }>(req);
       const { token: ghTok, conn } = await connToken(env, 'github', b.githubId);
