@@ -16,7 +16,7 @@ export interface Step {
 }
 export interface Task {
   id: string; title: string; orgId: string; createdAt: number; updatedAt: number; state: TaskState;
-  steps: Step[]; leaseUntil?: number; deadLetter?: boolean; origin?: string; proposed?: boolean; notified?: string[];
+  steps: Step[]; leaseUntil?: number; deadLetter?: boolean; origin?: string; proposed?: boolean; notified?: string[]; archived?: boolean;
   pendingAudit: { action: string; resource: string; result: 'ok' | 'denied' | 'error' }[];
   audit?: AuditVerdict;
 }

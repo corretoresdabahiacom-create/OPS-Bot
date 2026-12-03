@@ -26,9 +26,12 @@ function ThemeToggle({ compact }: { compact?: boolean }) {
 
 export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => void }) {
   const [tab, setTab] = useState<Tab>('apps'); const [menu, setMenu] = useState(true);
-  const [apps, setApps] = useState<{ id: string; name: string; status: string }[]>([]); const [chatApp, setChatApp] = useState('');
-  useEffect(() => { void api<{ id: string; name: string; status: string }[]>('/api/apps').then(setApps).catch(() => undefined); }, [tab]);
-  const openChat = (id: string) => { setChatApp(id); setTab('chat'); };
+  const [apps, setApps] = useState<{ id: string; name: string; status: string; repo?: string }[]>([]); const [chatApp, setChatApp] = useState('');
+  useEffect(() => { void api<{ id: string; name: string; status: string; repo?: string }[]>('/api/apps').then(setApps).catch(() => undefined); }, [tab]);
+  const openChat = (id: string) => { setChatApp(id); setFixText(''); setTab('chat'); };
+  const [fixText, setFixText] = useState('');
+  useEffect(() => { const on = (e: Event) => { const d = (e as CustomEvent<{ repo?: string; text: string }>).detail; const a = d.repo ? apps.find((x) => x.repo?.toLowerCase() === d.repo!.toLowerCase()) : undefined; setChatApp(a?.id ?? ''); setFixText(d.text); setTab('chat'); };
+    window.addEventListener('uob:fix', on); return () => window.removeEventListener('uob:fix', on); }, [apps]);
   const curApp = apps.find((a) => a.id === chatApp);
   const { d } = useOverview(45000);
   const state = d?.state ?? 'ACTIVE';
@@ -67,11 +70,11 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
         {tab === 'dash' && <Dashboard phases={PHASES} />}
         {tab === 'chat' && <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-            <select aria-label="Projeto do chat" value={chatApp} onChange={(e) => setChatApp(e.target.value)} className="md:hidden bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-slate-200"><option value="">Chat geral</option>{apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+            <select aria-label="Projeto do chat" value={chatApp} onChange={(e) => { setChatApp(e.target.value); setFixText(''); }} className="md:hidden bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-slate-200"><option value="">Chat geral</option>{apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
             <h2 className="font-display text-sm tracking-[.2em] text-neon">{curApp ? curApp.name.toUpperCase() : 'CHAT GERAL'}</h2>
             <span className="text-slate-500">{curApp ? 'O bot só enxerga este projeto e pede sua aprovação a cada etapa.' : 'Sem projeto: para criar ou mexer num app, escolha o projeto na lista.'}</span>
           </div>
-          <Chat key={chatApp || 'geral'} appId={chatApp || undefined} />
+          <Chat key={`${chatApp || 'geral'}|${fixText}`} appId={chatApp || undefined} draft={fixText || undefined} />
         </div>}
         {tab === 'apps' && <Apps />}
         {tab === 'tasks' && <Tasks />}

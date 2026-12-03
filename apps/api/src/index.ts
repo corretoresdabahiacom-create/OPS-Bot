@@ -1178,7 +1178,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       return json({ ok: true });
     }
     if (pathname === '/api/overview' && m === 'GET') {
-      const tasks = await listTasks(env);
+      const tasks = (await listTasks(env)).filter((t) => !t.archived); // as limpas saem do painel (continuam guardadas e auditadas)
       const steps = tasks.flatMap((t) => t.steps.map((s) => ({ t, s })));
       const [dayU, monU, llm] = [await readUsage(env, `usage:llm:${day()}`), await readUsage(env, `usage:llm:${month()}`), await getLlm(env)];
       const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).map((c) => ({ id: c.id, provider: c.provider, label: c.label, status: c.status }));
@@ -1190,7 +1190,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
     if (pathname === '/api/tasks' && m === 'GET') {
       const all = await listTasks(env);
       for (const t of all) if (t.pendingAudit.length) { for (const a of t.pendingAudit.splice(0)) await aud(a.action, a.resource, a.result); await saveTask(env)(t); }
-      return json(all);
+      return json(new URL(req.url).searchParams.get('all') === '1' ? all : all.filter((t) => !t.archived));
     }
     if (pathname === '/api/tasks' && m === 'POST') {
       await assertActive(env);
@@ -1204,7 +1204,7 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
       await aud('task.create', `${task.id}: ${task.title}`);
       return json(await runTask(env, fetcher, task, ctx), 201);
     }
-    const tk = pathname.match(/^\/api\/tasks\/([\w-]+)(?:\/(run|cancel|retry|accept)|\/steps\/([\w-]+)\/(approve|reject))?$/);
+    const tk = pathname.match(/^\/api\/tasks\/([\w-]+)(?:\/(run|cancel|retry|accept|clear)|\/steps\/([\w-]+)\/(approve|reject))?$/);
     if (tk) {
       const task = await loadTask(env, tk[1]!);
       if (!tk[2] && !tk[3] && m === 'GET') return json(task);
@@ -1216,6 +1216,10 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
         await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx));
       }
       if (tk[2] === 'retry' && m === 'POST') { await assertActive(env); try { retryFailed(task); } catch (e) { throw new HttpError(409, (e as Error).message); } await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx)); }
+      if (tk[2] === 'clear' && m === 'POST') { // limpar: só tira do painel; nada é apagado e a trilha de auditoria fica
+        if (!['done', 'failed', 'intervention_required', 'cancelled', 'blocked'].includes(task.state) || task.proposed) throw new HttpError(409, 'Só dá para limpar tarefa concluída, cancelada, com falha ou bloqueada.');
+        task.archived = true; await saveTask(env)(task); await aud('task.clear', `${task.id}: ${task.title}`); return json({ ok: true });
+      }
       if (tk[2] === 'cancel' && m === 'POST') { cancelTask(task); await saveTask(env)(task); return json(await runTask(env, fetcher, task, ctx)); }
       if (tk[3] && m === 'POST') {
         if (tk[4] === 'approve') await assertActive(env);

@@ -89,6 +89,17 @@ describe('API do motor', () => {
     // rodar de novo não repete a escrita
     await w.post(`/api/tasks/${t.id}/run`); expect(w.calls).toEqual(['create-ref']);
   });
+  it('limpar tarefa: só concluída/falha; some do painel mas continua guardada e auditada', async () => {
+    const w = world(); await w.ready();
+    const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };
+    expect((await w.post(`/api/tasks/${t.id}/clear`)).status).toBe(409); // aguardando aprovação: não limpa
+    await w.post(`/api/tasks/${t.id}/steps/b/approve`);
+    expect((await w.post(`/api/tasks/${t.id}/clear`)).status).toBe(200);
+    expect(((await (await w.get('/api/tasks')).json()) as unknown[]).length).toBe(0);
+    expect(((await (await w.get('/api/tasks?all=1')).json()) as unknown[]).length).toBe(1);
+    expect(((await (await w.get('/api/overview')).json()) as { tasks: { total: number } }).tasks.total).toBe(0);
+    expect(w.audits).toContain('task.clear');
+  });
   it('branch que já existe é confirmada, sem erro nem duplicação', async () => {
     const w = world(); await w.ready(); w.refs.add('refs/heads/feat/x');
     const t = (await (await w.post('/api/tasks', plan)).json()) as { id: string };

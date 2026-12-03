@@ -42,7 +42,12 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
         </div>))}
       {t.audit && <div className={t.audit.ok ? 'text-acid/80' : 'text-red-400'}>{t.audit.ok ? '✓ Auditor: evidências conferidas' : '✕ Auditor reprovou:'}{t.audit.findings.map((f, i) => <div key={i} className="text-slate-400">· {f.level}: {f.msg}</div>)}</div>}
       {err && <div className="text-red-400">{err}</div>}
-      {['failed', 'intervention_required'].includes(t.state) && <button disabled={busy} onClick={() => act('/retry')} className="px-3 py-1.5 rounded-lg border border-warn/50 text-warn font-mono text-xs">↻ Reprocessar (pedirá nova aprovação)</button>}
+      {!t.proposed && ['done', 'failed', 'intervention_required', 'cancelled', 'blocked'].includes(t.state) && <div className="flex flex-wrap gap-2 pt-1 border-t border-white/5">
+        {t.state !== 'done' && t.state !== 'cancelled' && <>
+          <button disabled={busy} onClick={() => act('/retry')} className="px-3 py-1.5 rounded-lg border border-warn/50 text-warn">↻ Tentar de novo (pede nova aprovação)</button>
+          <button disabled={busy} onClick={() => fixWithBot(t)} className="px-3 py-1.5 rounded-lg border border-neon/40 text-neon">🛠 Corrigir com o bot</button></>}
+        <button disabled={busy} onClick={async () => { setBusy(true); setErr(''); try { await api(`/api/tasks/${t.id}/clear`, 'POST'); onChange?.(); } catch (e) { setErr((e as Error).message); setBusy(false); } }} className="px-3 py-1.5 rounded-lg border border-white/10 text-slate-400 hover:text-slate-200">🧹 Limpar</button>
+      </div>}
       {t.proposed && <div className="rounded-lg border border-amber-300/50 bg-amber-300/5 p-3 space-y-2">
         <div className="text-amber-300">Proposta de {t.origin?.replace('agent:', '') ?? 'agente'}: nada foi executado. Confira as etapas acima. Ao aceitar, o motor segue as suas políticas e cada etapa que altera algo ainda pede a sua aprovação.</div>
         <div className="flex gap-2">
@@ -61,9 +66,9 @@ const SUGGEST = ['Quais projetos Supabase eu tenho e quantas vagas sobram?', 'Mo
 
 /** Conversa de cada projeto: em memória ao trocar de projeto e salva no servidor por 30 dias (sem segredos). */
 const MEM = new Map<string, Msg[]>();
-export function Chat({ appId }: { appId?: string } = {}) {
+export function Chat({ appId, draft }: { appId?: string; draft?: string } = {}) {
   const [conns, setConns] = useState<ProviderConnection[] | null>(null);
-  const [key, setKey] = useState(''); const [msgs, setMsgs] = useState<Msg[]>(() => MEM.get(appId ?? '') ?? []); const [text, setText] = useState('');
+  const [key, setKey] = useState(''); const [msgs, setMsgs] = useState<Msg[]>(() => MEM.get(appId ?? '') ?? []); const [text, setText] = useState(draft ?? '');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const end = useRef<HTMLDivElement>(null);
   const load = useCallback(() => api<ProviderConnection[]>('/api/connections').then(setConns).catch((e) => setErr((e as Error).message)), []);
   useEffect(() => { load(); }, [load]);
@@ -122,6 +127,14 @@ export function Chat({ appId }: { appId?: string } = {}) {
   );
 }
 
+/** Leva o erro da tarefa para o chat do projeto (o painel escuta "uob:fix"), para o bot propor a correção. Nada roda sem aprovação. */
+function fixWithBot(t: TaskView) {
+  const bad = t.steps.filter((s) => s.status === 'failed' || s.status === 'blocked' || s.error);
+  const repo = t.steps.map((s) => (s.params as { repo?: unknown }).repo).find((r) => typeof r === 'string') as string | undefined;
+  const text = `A tarefa "${t.title}" ${t.state === 'failed' ? 'falhou' : 'parou'}.\n${bad.map((s) => `- ${s.id} · ${s.tool}: ${s.error ?? s.status}`).join('\n')}\nDescubra a causa e proponha um plano corrigido.`;
+  window.dispatchEvent(new CustomEvent('uob:fix', { detail: { repo, text: text.slice(0, 1500) } }));
+}
+
 export function Tasks() {
   const [tasks, setTasks] = useState<TaskView[] | null>(null); const [err, setErr] = useState(''); const [filter, setFilter] = useState('all');
   const load = useCallback(async () => { try { setTasks(await api<TaskView[]>('/api/tasks')); setErr(''); } catch (e) { setErr((e as Error).message); } }, []);
@@ -134,7 +147,7 @@ export function Tasks() {
       </div>
       {err && <div role="alert" className="font-mono text-xs text-red-400">{err}</div>}
       {!tasks && !err && <div aria-busy="true" className="font-mono text-xs text-slate-400 animate-pulse">Carregando…</div>}
-      {shown && !shown.length && <div className="font-mono text-xs text-slate-400">Nada aqui. Peça algo no chat de um app (Meus Apps).</div>}
+      {shown && !shown.length && <div className="font-mono text-xs text-slate-400">Nada aqui. Peça algo no Chat de um projeto.</div>}
       {shown?.map((t) => <TaskCard key={t.id + t.state + t.steps.map((s) => s.status).join()} initial={t} onChange={load} />)}
     </div>
   );
