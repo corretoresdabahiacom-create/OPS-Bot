@@ -59,7 +59,7 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
 interface Msg { role: 'user' | 'assistant'; content: string; task?: TaskView }
 const SUGGEST = ['Quais projetos Supabase eu tenho e quantas vagas sobram?', 'Mostre o estado das migrations do meu projeto Supabase', 'Me dê o endereço do projeto na Cloudflare', 'Publique a versão atual do bot', 'Abra https://example.com e me diga o título da página'];
 
-/** Conversa de cada projeto guardada enquanto a página está aberta, para trocar de projeto sem perder o que foi dito. */
+/** Conversa de cada projeto: em memória ao trocar de projeto e salva no servidor por 30 dias (sem segredos). */
 const MEM = new Map<string, Msg[]>();
 export function Chat({ appId }: { appId?: string } = {}) {
   const [conns, setConns] = useState<ProviderConnection[] | null>(null);
@@ -67,7 +67,13 @@ export function Chat({ appId }: { appId?: string } = {}) {
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const end = useRef<HTMLDivElement>(null);
   const load = useCallback(() => api<ProviderConnection[]>('/api/connections').then(setConns).catch((e) => setErr((e as Error).message)), []);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { MEM.set(appId ?? '', msgs); }, [msgs, appId]);
+  const ck = appId ?? 'geral'; const [life, setLife] = useState<{ daysLeft: number | null; expiresAt: number | null }>({ daysLeft: null, expiresAt: null }); const loaded = useRef(false);
+  useEffect(() => { loaded.current = false; void api<{ msgs: Msg[]; daysLeft: number | null; expiresAt: number | null }>(`/api/chats/${ck}`).then((r) => { setLife(r); if (!MEM.get(appId ?? '')?.length && r.msgs.length) setMsgs(r.msgs); }).catch(() => undefined).finally(() => { loaded.current = true; }); }, [ck, appId]);
+  useEffect(() => { MEM.set(appId ?? '', msgs); if (!loaded.current || busy) return;
+    const t = setTimeout(() => { void api<{ daysLeft: number | null; expiresAt: number | null }>(`/api/chats/${ck}`, 'PUT', { msgs: msgs.map(({ role, content }) => ({ role, content })) }).then(setLife).catch(() => undefined); }, 800);
+    return () => clearTimeout(t); }, [msgs, appId, busy, ck]);
+  const baixar = () => { const txt = `# Conversa: ${appId ?? 'chat geral'}\n# Baixada em ${new Date().toLocaleString('pt-BR')}\n\n` + msgs.map((m) => `## ${m.role === 'user' ? 'Você' : 'Bot'}\n\n${m.content}\n`).join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/markdown;charset=utf-8' })); a.download = `conversa-${ck}-${new Date().toISOString().slice(0, 10)}.md`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs, busy]);
   const has = conns?.some((c) => c.provider === 'anthropic' && c.status === 'active');
 
@@ -94,6 +100,8 @@ export function Chat({ appId }: { appId?: string } = {}) {
 
   return (
     <div className={`flex flex-col gap-4 ${appId ? '' : 'max-w-3xl'}`}>
+      {msgs.length > 0 && life.daysLeft !== null && life.daysLeft <= 1 && <div role="alert" className="rounded-xl border border-warn/60 bg-warn/10 p-3 font-mono text-xs text-warn flex flex-wrap items-center gap-3">⚠ Último dia: esta conversa será apagada {life.expiresAt ? `em ${new Date(life.expiresAt).toLocaleString('pt-BR')}` : 'em breve'}. Baixe uma cópia para guardar.<button onClick={baixar} className="px-3 py-1.5 rounded-lg border border-warn/60 hover:bg-warn/20">⭳ Baixar conversa</button></div>}
+      {msgs.length > 0 && !(life.daysLeft !== null && life.daysLeft <= 1) && <div className="flex justify-end gap-3 font-mono text-[11px] text-slate-500"><span>Guardada por 30 dias{life.daysLeft !== null ? ` · faltam ${life.daysLeft} dia(s)` : ''}</span><button onClick={baixar} className="text-plasma hover:underline">⭳ Baixar</button></div>}
       {!msgs.length && !appId && <div className="glass rounded-2xl p-5 space-y-3 font-mono text-xs"><p className="text-slate-400">Diga o que quer em português. Leituras o bot faz sozinho; qualquer alteração aparece aqui com o botão <span className="text-acid">Aprovar</span>.</p>
         <div className="flex flex-wrap gap-2">{SUGGEST.map((s) => <button key={s} onClick={() => send(s)} className="px-3 py-2 rounded-lg border border-white/10 text-slate-300 hover:border-neon/40 hover:text-neon text-left">{s}</button>)}</div></div>}
       {msgs.map((m, i) => (

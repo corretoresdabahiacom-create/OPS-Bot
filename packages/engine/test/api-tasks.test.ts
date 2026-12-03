@@ -439,6 +439,20 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
     expect(w.provCalls).toEqual(['generativelanguage.googleapis.com', 'api.groq.com']);
     expect(r.reply).not.toContain('Não criei nenhuma tarefa'); expect(r.task?.state).toBe('awaiting_approval'); expect(r.reply).toContain('groq');
   });
+  it('conversas do chat: salvas por 30 dias, sem segredos, com contagem de dias e login exigido', async () => {
+    const w = world(); await w.ready();
+    const put = (k: string, b: unknown) => handle(new Request(`https://x/api/chats/${k}`, { method: 'PUT', headers: { authorization: `Bearer ${OWNER}` }, body: JSON.stringify(b) }), w.env, w.f);
+    expect((await handle(new Request('https://x/api/chats/geral'), w.env, w.f)).status).toBe(401);
+    expect((await put('calendario', { msgs: [{ role: 'user', content: 'meu token ghp_' + 'a'.repeat(36) }, { role: 'assistant', content: 'ok' }] })).status).toBe(200);
+    const r = (await (await w.get('/api/chats/calendario')).json()) as { msgs: { content: string }[]; daysLeft: number };
+    expect(r.msgs).toHaveLength(2); expect(r.msgs[0]!.content).not.toContain('ghp_aaaa'); expect(r.daysLeft).toBe(30);
+    expect((await put('../x', { msgs: [] })).status).toBe(404);
+    const raw = JSON.parse((await w.env.VAULT.get('chat:calendario'))!); raw.createdAt -= 29.5 * 86_400_000; await w.env.VAULT.put('chat:calendario', JSON.stringify(raw));
+    expect(((await (await w.get('/api/chats/calendario')).json()) as { daysLeft: number }).daysLeft).toBe(1);
+    raw.createdAt -= 86_400_000; await w.env.VAULT.put('chat:calendario', JSON.stringify(raw));
+    expect(((await (await w.get('/api/chats/calendario')).json()) as { msgs: unknown[] }).msgs).toHaveLength(0);
+    expect(await w.env.VAULT.get('chat:calendario')).toBeNull();
+  });
   it('registro de apps: só dados públicos; chat do app enxerga só o registro dele e não sai do escopo', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     // segredos e formatos ruins são recusados

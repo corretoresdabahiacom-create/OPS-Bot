@@ -14,7 +14,7 @@ import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, Med
 
 export interface KV {
   get(key: string): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
+  put(key: string, value: string, opts?: { expiration?: number }): Promise<void>;
   delete(key: string): Promise<void>;
   list(opts: { prefix: string }): Promise<{ keys: { name: string }[] }>;
 }
@@ -105,8 +105,8 @@ function trackedKV(kv: KV): KV {
   const load = async (p: string): Promise<string[] | null> => { const r = await kv.get(idxKey(p)); return r ? (JSON.parse(r) as string[]) : null; };
   return {
     get: (k) => kv.get(k), list: (o) => kv.list(o),
-    put: async (k, v) => {
-      await kv.put(k, v); const p = pre(k); if (!p) return;
+    put: async (k, v, o) => {
+      await (o ? kv.put(k, v, o) : kv.put(k, v)); const p = pre(k); if (!p) return;
       let ids = await load(p);
       if (!ids) { ids = await safeList(kv, p); if (!ids) return; } // 1ª vez: monta via list() (só 1x; índice some, não tenta de novo se a cota já morreu hoje)
       else if (ids.includes(k)) return; else ids = [k, ...ids];
@@ -835,6 +835,29 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
     const pbDel = pathname.match(/^\/api\/playbook\/notes\/([\w-]{1,20})$/);
     if (pbDel && m === 'DELETE') { const book = await getConfig<Playbook>(env, 'playbook', emptyBook()); book.notes = book.notes.filter((n) => n.id !== pbDel[1]); await env.VAULT.put('config:playbook', JSON.stringify(book)); return json({ ok: true }); }
     const ckm = pathname.match(/^\/api\/apps\/([a-z0-9-]{1,50})\/checklist$/);
+    /* ── Conversas do chat: guardadas por 30 dias (a KV apaga sozinha), sem segredos ── */
+    const chm = pathname.match(/^\/api\/chats\/(geral|[a-z0-9-]{1,50})$/);
+    if (chm) {
+      const k = `chat:${chm[1]}`; const DAY = 86_400_000, KEEP = 30 * DAY;
+      type Saved = { createdAt: number; updatedAt: number; msgs: { role: 'user' | 'assistant'; content: string }[] };
+      const cur = await env.VAULT.get(k); let prev = cur ? (JSON.parse(cur) as Saved) : null;
+      if (prev && prev.createdAt + KEEP <= Date.now()) { await env.VAULT.delete(k); prev = null; } // passou de 30 dias: apaga mesmo se a KV ainda não apagou
+      const out = (x: Saved | null) => (x ? { ...x, expiresAt: x.createdAt + KEEP, daysLeft: Math.max(0, Math.ceil((x.createdAt + KEEP - Date.now()) / DAY)) } : { msgs: [], createdAt: null, expiresAt: null, daysLeft: null });
+      if (m === 'GET') return json(out(prev));
+      if (m === 'DELETE') { await env.VAULT.delete(k); return json({ ok: true }); }
+      if (m === 'PUT') {
+        const b = await body<{ msgs?: unknown }>(req);
+        if (!Array.isArray(b.msgs)) throw new HttpError(400, 'msgs inválido.');
+        const msgs = b.msgs.slice(-200).filter((x): x is { role: string; content: string } => Boolean(x) && typeof (x as { content?: unknown }).content === 'string')
+          .map((x) => ({ role: x.role === 'user' ? 'user' as const : 'assistant' as const, content: redact(x.content.slice(0, 20_000)) }));
+        if (!msgs.length) { await env.VAULT.delete(k); return json(out(null)); }
+        const createdAt = prev?.createdAt ?? Date.now();
+        if (createdAt + KEEP <= Date.now() + 60_000) { await env.VAULT.delete(k); throw new HttpError(410, 'Esta conversa passou de 30 dias e foi apagada.'); }
+        const saved: Saved = { createdAt, updatedAt: Date.now(), msgs };
+        await env.VAULT.put(k, JSON.stringify(saved), { expiration: Math.floor((createdAt + KEEP) / 1000) });
+        return json(out(saved));
+      }
+    }
     if (ckm && m === 'GET') { const raw = await env.VAULT.get(appKey(ckm[1]!)); if (!raw) throw new HttpError(404, 'App não encontrado.'); return json(await appChecklist(env, fetcher, JSON.parse(raw) as AppRecord)); }
     const appDel = pathname.match(/^\/api\/apps\/([a-z0-9-]{1,50})$/);
     if (appDel && m === 'DELETE') { await env.VAULT.delete(appKey(appDel[1]!)); await aud('app.delete', appDel[1]!); return json({ ok: true }); }
