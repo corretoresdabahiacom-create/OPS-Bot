@@ -39,3 +39,5 @@ Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 - Auditoria persistente encadeada (migration 0004).
 - Várias contas GitHub/Cloudflare/Supabase.
 - Deploy via GitHub Actions para Cloudflare Workers.
+
+- fix(apps): nome do app aceita acentos (ex.: "Calendário"); o id é gerado sem acento. O formulário de cadastro marca em vermelho o campo errado, com a explicação logo abaixo, e só habilita "Salvar" quando tudo está certo. Avisa quando o endereço do site é o painel do Cloudflare.

@@ -10,6 +10,20 @@ const STATUS: [Status, string, string][] = [['planejado', 'Planejado', 'text-sla
 const stLabel = (s: Status) => STATUS.find((x) => x[0] === s);
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 const inside = (p: string, roots: string[]) => roots.some((r) => norm(p) === norm(r) || norm(p).startsWith(norm(r) + '/'));
+export const slugId = (n: string) => n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
+/** Mesmas regras do servidor, para marcar em vermelho o campo errado antes de enviar. */
+export function appErrors(d: Draft): Partial<Record<keyof Draft, string>> {
+  const e: Partial<Record<keyof Draft, string>> = {}; const v = (k: keyof Draft) => String(d[k] ?? '').trim();
+  if (!/^[\p{L}\p{N}_ .-]{2,60}$/u.test(v('name')) || !slugId(v('name'))) e.name = 'Use de 2 a 60 caracteres: letras, números, espaço, ponto ou hífen.';
+  if (v('githubAccount') && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(v('githubAccount') as string)) e.githubAccount = 'Só o nome de usuário do GitHub (letras, números e hífen).';
+  if (v('repo') && !/^[\w.-]+\/[\w.-]+$/.test(v('repo'))) e.repo = 'Escreva dono/nome. Falta a barra e o nome do repositório. Ex.: corretoresdabahiacom-create/calendario';
+  if (v('supabaseAccount') && !/^[\w .@+-]{2,80}$/.test(v('supabaseAccount'))) e.supabaseAccount = 'Só o rótulo ou e-mail da conta.';
+  if (v('cloudflareAccount') && !/^[\w .@+-]{2,80}$/.test(v('cloudflareAccount'))) e.cloudflareAccount = 'Só o rótulo ou e-mail da conta.';
+  if (v('workerName') && !/^[a-z0-9][a-z0-9-]{1,40}$/.test(v('workerName'))) e.workerName = 'Só letras minúsculas sem acento, números e hífen (ex.: calendario-aulas). Sem maiúsculas.';
+  if (v('siteUrl') && !/^https:\/\/[\w.-]+(\/[\w./?=&%#-]*)?$/.test(v('siteUrl'))) e.siteUrl = 'Precisa começar com https:// e ser um endereço válido.';
+  else if (/(^|\.)dash\.cloudflare\.com$/i.test(v('siteUrl').replace(/^https:\/\//, '').split('/')[0] ?? '')) e.siteUrl = 'Este é o painel do Cloudflare, não o site. Deixe vazio: o bot preenche depois de publicar (termina em workers.dev).';
+  return e;
+}
 const inp = 'w-full bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-slate-200 font-mono text-xs focus:border-neon/50 outline-none';
 
 
@@ -89,24 +103,25 @@ function Aprendizados() {
     </div>);
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return <label className="block font-mono text-xs text-slate-400">{label}{children}{hint && <span className="block mt-1 text-[11px] text-slate-500">{hint}</span>}</label>;
+function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
+  return <label className={`block font-mono text-xs ${error ? 'text-red-400' : 'text-slate-400'}`}>{label}{children}{error ? <span role="alert" className="block mt-1 text-[11px] text-red-400">✕ {error}</span> : hint && <span className="block mt-1 text-[11px] text-slate-500">{hint}</span>}</label>;
 }
 
 /** Formulário completo do app: usado no cadastro de um app novo e na edição. Nunca guarda senhas, chaves ou tokens. */
 function AppForm({ value, onChange, lockName, roots }: { value: Draft; onChange: (d: Draft) => void; lockName?: boolean; roots: string[] | null }) {
   const set = (k: keyof Draft, v: string) => onChange({ ...value, [k]: v });
+  const er = appErrors(value); const cls = (k: keyof Draft) => `${inp} mt-1${er[k] ? ' !border-red-500 bg-red-950/30' : ''}`;
   const covered = value.localFolder && roots ? inside(value.localFolder, roots) : null;
   return (
     <div className="grid gap-3 md:grid-cols-2">
-      <Field label="Nome do app *"><input className={`${inp} mt-1`} value={value.name} disabled={lockName} maxLength={60} onChange={(e) => set('name', e.target.value)} placeholder="Ex.: Cadastro de Clientes" /></Field>
-      <Field label="Conta GitHub (usuário)" hint="Só o nome de usuário, ex.: corretoresdabahiacom-create"><input className={`${inp} mt-1`} value={value.githubAccount ?? ''} maxLength={39} onChange={(e) => set('githubAccount', e.target.value)} /></Field>
-      <Field label="Repositório (dono/nome)"><input className={`${inp} mt-1`} value={value.repo ?? ''} maxLength={120} onChange={(e) => set('repo', e.target.value)} placeholder="dono/nome-do-repo" /></Field>
-      <Field label="Conta Supabase (rótulo ou e-mail)" hint="Só o rótulo. A senha nunca é guardada aqui."><input className={`${inp} mt-1`} value={value.supabaseAccount ?? ''} maxLength={80} onChange={(e) => set('supabaseAccount', e.target.value)} /></Field>
+      <Field label="Nome do app *" error={er.name}><input className={cls('name')} value={value.name} disabled={lockName} maxLength={60} onChange={(e) => set('name', e.target.value)} placeholder="Ex.: Cadastro de Clientes" /></Field>
+      <Field label="Conta GitHub (usuário)" hint="Só o nome de usuário, ex.: corretoresdabahiacom-create" error={er.githubAccount}><input className={cls('githubAccount')} value={value.githubAccount ?? ''} maxLength={39} onChange={(e) => set('githubAccount', e.target.value)} /></Field>
+      <Field label="Repositório (dono/nome)" error={er.repo}><input className={cls('repo')} value={value.repo ?? ''} maxLength={120} onChange={(e) => set('repo', e.target.value)} placeholder="dono/nome-do-repo" /></Field>
+      <Field label="Conta Supabase (rótulo ou e-mail)" hint="Só o rótulo. A senha nunca é guardada aqui." error={er.supabaseAccount}><input className={cls('supabaseAccount')} value={value.supabaseAccount ?? ''} maxLength={80} onChange={(e) => set('supabaseAccount', e.target.value)} /></Field>
       <Field label="Pasta do projeto no computador" hint={covered === true ? '✓ Dentro de uma pasta autorizada do Executor Local (PowerShell).' : covered === false ? '✕ Ainda não autorizada: depois de salvar, abra a planilha do app (seção Pasta no computador) e autorize com 1 clique.' : 'Caminho completo, ex.: C:\\Projetos\\app. O bot só usa o PowerShell dentro dela.'}><input className={`${inp} mt-1`} value={value.localFolder ?? ''} maxLength={200} onChange={(e) => set('localFolder', e.target.value)} placeholder="C:\Projetos\meu-app" /></Field>
-      <Field label="Conta Cloudflare (rótulo ou e-mail)" hint="Só o rótulo. O token fica no cofre do bot."><input className={`${inp} mt-1`} value={value.cloudflareAccount ?? ''} maxLength={80} onChange={(e) => set('cloudflareAccount', e.target.value)} /></Field>
-      <Field label="Nome do Worker" hint="Minúsculas, números e hífen. Se vazio, o bot usa o nome do repositório."><input className={`${inp} mt-1`} value={value.workerName ?? ''} maxLength={41} onChange={(e) => set('workerName', e.target.value)} placeholder="meu-app" /></Field>
-      <Field label="Endereço do site (https)"><input className={`${inp} mt-1`} value={value.siteUrl ?? ''} maxLength={200} onChange={(e) => set('siteUrl', e.target.value)} placeholder="https://..." /></Field>
+      <Field label="Conta Cloudflare (rótulo ou e-mail)" hint="Só o rótulo. O token fica no cofre do bot." error={er.cloudflareAccount}><input className={cls('cloudflareAccount')} value={value.cloudflareAccount ?? ''} maxLength={80} onChange={(e) => set('cloudflareAccount', e.target.value)} /></Field>
+      <Field label="Nome do Worker" hint="Minúsculas, números e hífen. Se vazio, o bot usa o nome do repositório." error={er.workerName}><input className={cls('workerName')} value={value.workerName ?? ''} maxLength={41} onChange={(e) => set('workerName', e.target.value)} placeholder="meu-app" /></Field>
+      <Field label="Endereço do site (https)" error={er.siteUrl}><input className={cls('siteUrl')} value={value.siteUrl ?? ''} maxLength={200} onChange={(e) => set('siteUrl', e.target.value)} placeholder="https://..." /></Field>
       <Field label="Status"><select className={`${inp} mt-1`} value={value.status ?? 'planejado'} onChange={(e) => set('status', e.target.value)}>{STATUS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
       <Field label="Observações (sem senhas ou chaves)"><input className={`${inp} mt-1`} value={value.notes ?? ''} maxLength={200} onChange={(e) => set('notes', e.target.value)} /></Field>
     </div>);
@@ -166,7 +181,7 @@ function AppSheet({ row, devs, roots, reload, onSave, onRemove, onClose }: { row
               {row.siteUrl && <a href={row.siteUrl} target="_blank" rel="noreferrer noopener" className="font-mono text-xs text-plasma underline">Abrir o site</a>}</div>}
             {show('preparo') && <div className="space-y-2"><h3 className="font-mono text-[11px] text-slate-500 tracking-widest">PREPARO PARA DEPLOY AUTOMÁTICO</h3><Preparo appId={row.id} /></div>}
             <div className="flex flex-wrap gap-2 font-mono text-xs">
-              <button disabled={busy || !dirty} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
+              <button disabled={busy || !dirty || Object.keys(appErrors(draft)).length > 0} onClick={() => { setBusy(true); void onSave(draft).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Salvar registro</button>
               <button onClick={onRemove} className="px-3 py-2 rounded-lg border border-red-400/40 text-red-400">Remover do registro</button>
             </div>
           </div>)}
@@ -220,7 +235,8 @@ export function Apps() {
           <h2 className="font-display text-sm tracking-[.2em] text-neon">NOVO APP · CADASTRO COMPLETO</h2>
           <AppForm value={novo} onChange={setNovo} roots={roots} />
           <div className="flex gap-2 font-mono text-xs">
-            <button disabled={busy || novo.name.trim().length < 2} onClick={() => { setBusy(true); void save({ ...novo, name: novo.name.trim() }).then(() => { setSel(novo.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')); setNovo(null); }).catch(() => undefined).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid disabled:opacity-40">Salvar e abrir a planilha</button>
+            <button disabled={busy || novo.name.trim().length < 2 || Object.keys(appErrors(novo)).length > 0} onClick={() => { setBusy(true); void save({ ...novo, name: novo.name.trim() }).then(() => { setSel(slugId(novo.name.trim())); setNovo(null); }).catch(() => undefined).finally(() => setBusy(false)); }} className="px-4 py-2 rounded-lg bg-acid/20 border border-acid/50 text-acid disabled:opacity-40">Salvar e abrir a planilha</button>
+            {Object.keys(appErrors(novo)).length > 0 && <span role="alert" className="self-center text-red-400">✕ Corrija os campos em vermelho para salvar.</span>}
           </div>
           <p className="font-mono text-[11px] text-slate-500">Depois de salvar, peça no chat do app para criar o repositório, o banco e o site: o bot pergunta o que faltar e você aprova cada etapa.</p>
         </section>)}

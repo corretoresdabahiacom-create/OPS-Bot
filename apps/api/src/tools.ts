@@ -25,7 +25,7 @@ export type AppInput = Omit<AppRecord, 'createdAt' | 'updatedAt'>;
 /** Valida e limpa um registro de app: campos curtos, formatos estritos, e NADA que pareça segredo. */
 export function cleanApp(p: Record<string, unknown>): { rec?: AppInput; error?: string } {
   const str = (k: string, max: number) => { const v = p[k]; return v === undefined || v === null || v === '' ? undefined : String(v).trim().slice(0, max); };
-  const name = str('name', 60); if (!name || !/^[\w .-]{2,60}$/.test(name)) return { error: 'name inválido (2 a 60 caracteres: letras, números, espaço, ponto, hífen)' };
+  const name = str('name', 60); if (!name || !/^[\p{L}\p{N}_ .-]{2,60}$/u.test(name)) return { error: 'name inválido (2 a 60 caracteres: letras, números, espaço, ponto, hífen)' };
   const repo = str('repo', 120); if (repo && !REPO.test(repo)) return { error: 'repo inválido (dono/nome)' };
   const gh = str('githubAccount', 39); if (gh && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(gh)) return { error: 'githubAccount inválido (só o nome de usuário do GitHub)' };
   if (gh && repo && repo.split('/')[0]!.toLowerCase() !== gh.toLowerCase()) return { error: 'o repositório precisa ser da conta GitHub informada' };
@@ -40,7 +40,7 @@ export function cleanApp(p: Record<string, unknown>): { rec?: AppInput; error?: 
   for (const [k, v] of Object.entries({ acc, cf })) if (v && /^[A-Za-z0-9_-]{32,}$/.test(v)) return { error: `${k === 'acc' ? 'supabaseAccount' : 'cloudflareAccount'} parece um token; informe só o rótulo ou e-mail da conta` };
   for (const [k, v] of Object.entries({ name, repo, acc, url, notes, folder, cf, worker })) if (v && redact(v) !== v) return { error: `${k} parece conter segredo; o registro só guarda dados públicos` };
   if (notes && /(senha|password|passwd|secret|token|api[_ -]?key|chave)\s*[:=]/i.test(notes)) return { error: 'notes não pode conter senhas ou chaves' };
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
+  const id = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
   if (!id) return { error: 'name inválido' };
   return { rec: { id, name, ...(repo && { repo }), ...(gh && { githubAccount: gh }), ...(folder && { localFolder: folder }), ...(cf && { cloudflareAccount: cf }), ...(worker && { workerName: worker }), ...(acc && { supabaseAccount: acc }), ...(ref && { supabaseRef: ref }), ...(url && { siteUrl: url }), status, ...(notes && { notes }) } };
 }

@@ -332,4 +332,10 @@ describe('Cloudflare: variáveis e secrets do Worker', () => {
     expect(validatePlan(steps as never, tools)).toEqual([]);
     expect(agentFor(tools['cloudflare.worker.secrets.sync']!)).toBe('secrets'); expect(agentFor(tools['project.secrets.sync']!)).toBe('secrets'); expect(agentFor(tools['project.deploy']!)).toBe('cloud');
   });
+  it('cleanApp aceita acentos no nome e gera id sem acento', async () => {
+    const { cleanApp } = await import('../../../apps/api/src/tools.js');
+    const r = cleanApp({ name: 'Calendário de Aulas', status: 'em_construcao' });
+    expect(r.rec?.name).toBe('Calendário de Aulas'); expect(r.rec?.id).toBe('calendario-de-aulas');
+    expect(cleanApp({ name: 'a<b>' }).error).toMatch(/name inválido/);
+  });
 });
