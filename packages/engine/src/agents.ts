@@ -16,7 +16,7 @@ export const AGENTS: AgentDef[] = [
   { id: 'local', label: 'Local Execution', role: 'Pede ao executor local (PowerShell) comandos da allowlist.', tools: [], providers: ['local'], maxMutating: 4 },
   // Papéis consultivos: não executam ferramentas.
   { id: 'architect', label: 'Architect', role: 'Define arquitetura e plano (consultivo).', tools: [], maxMutating: 0 },
-  { id: 'security', label: 'Security', role: 'Revisa riscos e permissões (consultivo).', tools: [], maxMutating: 0 },
+  { id: 'security', label: 'Security', role: 'Varre segredos e regras do banco e pede a revisão de uma segunda IA antes de publicar (só leitura).', tools: ['security.scan', 'code.review'], maxMutating: 0 },
   { id: 'recovery', label: 'Recovery', role: 'Reprocessa tarefas em dead-letter (ação do dono).', tools: [], maxMutating: 0 },
   { id: 'auditor', label: 'Auditor', role: 'Confere evidências de tarefas concluídas, sem confiar no executor.', tools: [], maxMutating: 0 },
 ];
