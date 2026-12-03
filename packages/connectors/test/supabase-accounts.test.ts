@@ -125,6 +125,15 @@ describe('Supabase multi-conta', () => {
     expect(openSealed(sealed, GHKEY.publicKey, nacl.box.keyPair().secretKey)).toBeNull();
   });
 
+  it('publicar: recusa repositório que não seja o do próprio bot (apps são publicados pelo chat do app)', async () => {
+    const e = { ...env(), SELF_REPO: 'dono/bot' };
+    await call(e, '/api/connections/github', 'POST', { token: 'github_pat_' + 'x'.repeat(40), repo: 'dono/bot' });
+    await call(e, '/api/connections/cloudflare', 'POST', { token: 'cf' + 'y'.repeat(38) });
+    const r = await call(e, '/api/publish/start', 'POST', { repo: 'dono/teste-ops-bot-1' });
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(await r.json())).toContain('próprio bot');
+  });
+
   it('publicar: grava secrets, dispara deploy, acompanha e libera o login no Supabase', async () => {
     const e = env();
     await call(e, '/api/supabase/accounts', 'POST', { label: 'P', token: TOK_A, projectLimit: 2 });

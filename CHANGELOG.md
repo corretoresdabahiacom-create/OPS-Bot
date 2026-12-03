@@ -2,6 +2,11 @@
 
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
+## 2026-12-03
+- Assistente de Conexões: contador passa a 4 itens (a republicação do próprio bot virou opcional e saiu da conta); textos explicam que as conexões são do bot e que cada app novo nasce em Meus Apps; instruções do token do GitHub corrigidas (All repositories + Administration para criar repositórios).
+- Cadastro de app: o campo Repositório valida `dono/nome` e o dono igual à conta GitHub, na hora e antes de salvar.
+- `/api/publish/*` só aceita o repositório do próprio bot (`SELF_REPO`), com mensagem apontando o caminho certo para publicar apps.
+
 ## 2026-12-02
 - Cloudflare: nova ferramenta `cloudflare.worker.secrets.sync` (chaves do Supabase para os secrets do Worker pela API da Cloudflare, só depois que o Worker existe; valores nunca em parâmetros, resultado ou log); `project.deploy` aceita `vars` (variáveis não secretas no `wrangler.toml`, validadas); agente `secrets` separado (`project.secrets.sync` + `cloudflare.worker.secrets.sync`); plano de projeto com banco ganhou a etapa s7.
 - Preparo para deploy automático por app (`GET /api/apps/:id/checklist`, só leituras): confere repositório, public/index.html, deploy.yml, secrets e variáveis do GitHub (só nomes), Worker e secrets do Worker, projeto Supabase e site, e diz o próximo passo. Caderno de aprendizados (`/api/playbook`): registra o resultado de cada etapa (sem segredos), anotações do dono, e entra no contexto do chat como LIÇÕES APRENDIDAS. Novo `docs/DEPLOY_PASSO_A_PASSO.md`.
