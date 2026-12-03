@@ -338,4 +338,12 @@ describe('Cloudflare: variáveis e secrets do Worker', () => {
     expect(r.rec?.name).toBe('Calendário de Aulas'); expect(r.rec?.id).toBe('calendario-de-aulas');
     expect(cleanApp({ name: 'a<b>' }).error).toMatch(/name inválido/);
   });
+  it('cleanApp completa repositório e Worker a partir do nome do app', async () => {
+    const { cleanApp } = await import('../../../apps/api/src/tools.js');
+    const a = cleanApp({ name: 'Calendário', repo: 'corretoresdabahiacom-create', githubAccount: 'corretoresdabahiacom-create', workerName: 'Teste', status: 'em_construcao' });
+    expect(a.error).toBeUndefined(); expect(a.rec?.repo).toBe('corretoresdabahiacom-create/calendario'); expect(a.rec?.workerName).toBe('teste');
+    const b = cleanApp({ name: 'Calendário', githubAccount: 'meu-user', status: 'planejado' });
+    expect(b.rec?.repo).toBe('meu-user/calendario'); expect(b.rec?.workerName).toBe('calendario');
+    expect(cleanApp({ name: 'Calendário', githubAccount: 'a', repo: 'outro/x', status: 'planejado' }).error).toMatch(/conta GitHub/);
+  });
 });

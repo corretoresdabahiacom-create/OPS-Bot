@@ -26,12 +26,16 @@ export type AppInput = Omit<AppRecord, 'createdAt' | 'updatedAt'>;
 export function cleanApp(p: Record<string, unknown>): { rec?: AppInput; error?: string } {
   const str = (k: string, max: number) => { const v = p[k]; return v === undefined || v === null || v === '' ? undefined : String(v).trim().slice(0, max); };
   const name = str('name', 60); if (!name || !/^[\p{L}\p{N}_ .-]{2,60}$/u.test(name)) return { error: 'name inválido (2 a 60 caracteres: letras, números, espaço, ponto, hífen)' };
-  const repo = str('repo', 120); if (repo && !REPO.test(repo)) return { error: 'repo inválido (dono/nome)' };
+  const slug = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  let repo = str('repo', 120); const gh0 = str('githubAccount', 39);
+  /* Só o dono (ou só a conta GitHub) já basta: o repositório recebe o nome do app. */
+  if (repo && !repo.includes('/') && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(repo) && slug.length >= 2) repo = `${repo}/${slug}`; else if (!repo && gh0 && slug.length >= 2) repo = `${gh0}/${slug}`;
+  if (repo && !REPO.test(repo)) return { error: 'repo inválido (dono/nome)' };
   const gh = str('githubAccount', 39); if (gh && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(gh)) return { error: 'githubAccount inválido (só o nome de usuário do GitHub)' };
   if (gh && repo && repo.split('/')[0]!.toLowerCase() !== gh.toLowerCase()) return { error: 'o repositório precisa ser da conta GitHub informada' };
   const folder = str('localFolder', 200)?.replace(/[\\/]+$/, ''); if (folder && !rootOk(folder)) return { error: 'localFolder inválido: use o caminho completo de uma pasta de projeto (ex.: C:\\Projetos\\app); unidade inteira e pastas do sistema são recusadas' };
   const cf = str('cloudflareAccount', 80); if (cf && !/^[\w .@+-]{2,80}$/.test(cf)) return { error: 'cloudflareAccount inválido (só o rótulo ou e-mail da conta)' };
-  const worker = str('workerName', 41); if (worker && !WORKER_NAME.test(worker)) return { error: 'workerName inválido (minúsculas, números e hífen)' };
+  let worker = str('workerName', 41); if (worker) worker = worker.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); else if (slug.length >= 2) worker = slug; if (worker && !WORKER_NAME.test(worker)) return { error: 'workerName inválido (minúsculas, números e hífen)' };
   const ref = str('supabaseRef', 40); if (ref && !REF.test(ref)) return { error: 'supabaseRef inválido' };
   const acc = str('supabaseAccount', 80); if (acc && !/^[\w .@+-]{2,80}$/.test(acc)) return { error: 'supabaseAccount inválido (só o rótulo ou e-mail da conta)' };
   const url = str('siteUrl', 200); if (url && !/^https:\/\/[\w.-]+(\/[\w./?=&%#-]*)?$/.test(url)) return { error: 'siteUrl inválido (https)' };

@@ -442,7 +442,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
   it('registro de apps: só dados públicos; chat do app enxerga só o registro dele e não sai do escopo', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
     // segredos e formatos ruins são recusados
-    for (const bad of [{ name: 'App', notes: 'senha: abc123' }, { name: 'App', notes: 'ghp_' + 'x'.repeat(36) }, { name: 'A' }, { name: 'App', repo: 'sem-barra' }, { name: 'App', siteUrl: 'http://x.com' }, { name: 'App', status: 'xx' }, { name: 'App', supabaseRef: 'curto' }])
+    for (const bad of [{ name: 'App', notes: 'senha: abc123' }, { name: 'App', notes: 'ghp_' + 'x'.repeat(36) }, { name: 'A' }, { name: 'App', siteUrl: 'http://x.com' }, { name: 'App', status: 'xx' }, { name: 'App', supabaseRef: 'curto' }])
       expect((await w.post('/api/apps', bad)).status).toBe(400);
     expect((await w.post('/api/apps', { name: 'Cadastro Clientes', repo: 'dono/clientes', supabaseAccount: 'conta-a', supabaseRef: 'abcdefghij0123456789', status: 'no_ar' })).status).toBe(201);
     expect((await w.post('/api/apps', { name: 'Outro App', repo: 'dono/outro' })).status).toBe(201);
@@ -505,7 +505,7 @@ describe('SOBERANIA — o agente não consegue contornar o proprietário', () =>
   });
   it('app: conta Cloudflare e nome do Worker são validados e o deploy do chat usa o Worker do app', async () => {
     const w = world(); await w.ready(); await w.post('/api/connections/anthropic', { token: 'sk-ant-' + 'k'.repeat(30) });
-    for (const bad of [{ name: 'App', workerName: 'Maiuscula' }, { name: 'App', workerName: 'a' }, { name: 'App', cloudflareAccount: 'x' }, { name: 'App', cloudflareAccount: 'cfut_' + 'x'.repeat(40) }])
+    for (const bad of [{ name: 'App', workerName: 'a' }, { name: 'App', cloudflareAccount: 'x' }, { name: 'App', cloudflareAccount: 'cfut_' + 'x'.repeat(40) }])
       expect((await w.post('/api/apps', bad)).status).toBe(400);
     expect((await w.post('/api/apps', { name: 'Vitrine', repo: 'dono/vitrine', cloudflareAccount: 'conta-cf', workerName: 'vitrine-site' })).status).toBe(201);
     w.llm.push(JSON.stringify({ reply: 'ok', plan: null })); await w.post('/api/chat', { message: 'oi', appId: 'vitrine' });
