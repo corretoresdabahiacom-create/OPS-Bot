@@ -18,6 +18,10 @@ Regra: implementar tudo, na ordem abaixo, mantendo o que o bot tem de único (ki
 | 10 | Três propostas de visual antes de construir | Lovable design directions | sim |
 | 11 | Testes gravados a partir da prévia (cadastrar/entrar/salvar/recarregar em todo deploy) | Dyad (Playwright) | sim |
 
+## Situação (03/12/2026)
+Todos os 11 itens implementados e testados. Ferramentas: `project.pipeline`, `site.check`, `site.promote` (1+4); AGENTS.md no chat do app, `cloudflare.worker.logs`, `supabase.logs` (6+7); `security.scan`, `code.review` (8+9); `project.generate`, `site.rollback` (2+5); Issues, `site.test.save`, Direção visual (3+11+10).
+Limites honestos: comentário `/ops` em PR não foi feito (exigiria webhook público); a "segunda IA" do revisor é outra da sua cadeia quando houver mais de uma conectada; a varredura confere padrões conhecidos, não substitui auditoria humana.
+
 ## Ordem
 1. Itens 1 + 4 · 2. Itens 6 + 7 · 3. Itens 8 + 9 · 4. Itens 2 + 5 · 5. Itens 3 + 11 + 10
 

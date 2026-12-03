@@ -36,4 +36,8 @@ Lista autoritativa: `apps/api/src/index.ts`. Cobertura de teste: `packages/engin
 - `POST /api/chat` aceita `appId`: o contexto passa a ser só o registro desse app e planos que mirem outro repositório/projeto são recusados.
 - Com `appId`, `lea.read`/`lea.run` só valem com `cwd` dentro de `localFolder`, e repositórios precisam ser da `githubAccount` do app. `POST /api/apps` substitui o registro inteiro (permite limpar campos); a ferramenta `app.registry.upsert` do bot mescla.
 - Campos `cloudflareAccount` e `workerName` no registro; com `appId`, `project.deploy` exige `name` = `workerName`. `GET /api/cloudflare/check` (proprietário) testa, só com leituras, se o token alcança Workers, KV e zonas.
+- `GET /api/apps/:id/versions`: últimos 15 commits da branch padrão com o deploy de cada um e qual está no ar (`live`). Voltar = `POST /api/tasks` com a etapa `site.rollback` (pede aprovação).
+- `GET /api/apps/:id/issues`: issues abertas com rótulo `ops-bot` criadas pelo dono do repositório (as de outras pessoas só são contadas em `ignored`).
+- `GET /api/apps/:id/tests`: testes `tests/ops/*.json` da branch padrão, com validação do formato, e o link dos secrets do repositório.
+- `GET|POST|PUT|DELETE /api/apps/:id/design`: `POST {brief}` gera 3 propostas (nada é salvo); `PUT` salva a escolhida (HTML limpo de novo no servidor); `GET` devolve a escolhida; `DELETE` remove.
 - `GET /api/apps/:id/checklist` (proprietário): preparo para o deploy, só leituras. `GET /api/playbook`, `POST /api/playbook/notes`, `DELETE /api/playbook/notes/:id`: caderno de aprendizados (redigido; lido pelo chat).

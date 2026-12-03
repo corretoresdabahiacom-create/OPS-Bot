@@ -344,8 +344,10 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
     const { token, account } = await ports.cloudflare();
     return { state: 'done', result: { conclusion: 'success', run: run.html_url, url: await workersUrl(token, account, name, ports.fetcher) } };
   };
+  /** Marcador já gravado na branch? (protege contra duas rodadas simultâneas do motor gravando a mesma fase/correção) */
+  const hasMarker = async (repo: string, branch: string, marker: string) => { const r = await gh(`/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=10`); if (!r.ok) return false; return ((await r.json()) as { commit: { message: string } }[]).some((c) => c.commit.message.includes(marker)); };
   /** Pede à IA a correção do que a verificação achou e grava em 1 commit na própria branch. Devolve quantos arquivos mudaram (0 = não corrigiu). */
-  const autoFix = async (repo: string, ref: string, problems: string[], marker: string): Promise<{ files: number; summary: string }> => {
+  const autoFix = async (repo: string, ref: string, problems: string[], marker: string): Promise<{ files: number; summary: string; dup?: boolean }> => {
     if (!ports.ai) return { files: 0, summary: 'IA não disponível' };
     const paths = ((await treePaths(repo, ref)) ?? []).filter((x) => FIX_SCOPE.test(x) && x !== 'public/supabase-config.js').slice(0, 20);
     const cur = new Map<string, string>(); let total = 0;
@@ -355,6 +357,7 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
     if (!fix || !fix.files.length) return { files: 0, summary: fix?.summary || 'a IA não devolveu correção' };
     const files = fix.files.slice(0, 8).filter((f) => FIX_SCOPE.test(f.path) && f.path !== 'public/supabase-config.js' && cur.get(f.path) !== f.content);
     if (!files.length || badScaffold(files)) return { files: 0, summary: badScaffold(files) ?? 'nada mudou' };
+    if (await hasMarker(repo, ref, marker)) return { files: 0, summary: 'já corrigido por outra rodada', dup: true };
     await commitFiles(repo, ref, ref, files, `fix: ${fix.summary || 'correção automática'} ${marker}`);
     return { files: files.length, summary: fix.summary };
   };
@@ -375,6 +378,7 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
     if (bad) throw new Error(`A IA tentou gravar fora das pastas permitidas (${bad.path.slice(0, 80)}); nada foi gravado.`);
     const why = badScaffold(files); if (why) throw new Error(`Fase ${k + 1} recusada: ${why}. Nada foi gravado.`);
     if (k === phases.length - 1 && !files.some((f) => f.path === 'public/index.html') && !paths.includes('public/index.html')) throw new Error('A geração terminou sem public/index.html.');
+    if (exists && (await hasMarker(repo, branch, genMarker(tag, k)))) return; // outra rodada já gravou esta fase
     await commitFiles(repo, base, branch, files, `feat(fase ${k + 1}/${phases.length}): ${(out.summary || phases[k]!).slice(0, 120)} ${genMarker(tag, k)}`);
   };
 
@@ -686,6 +690,7 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
           const done = commits.find((c) => c.commit.message.includes(marker));
           if (done) { if (Date.now() - Date.parse(done.commit.committer.date) < 300_000) return { state: 'pending' }; throw new Error(`A correção automática foi gravada, mas a nova verificação não começou (${run.url}).`); }
           const fx = await autoFix(repo, ref, problems, marker);
+          if (fx.dup) return { state: 'pending' };
           if (fx.files) { await oc.start(next, await defaultBranch(repo), ref, String(p.name)); return { state: 'pending' }; }
           problems.push(`correção automática: ${fx.summary}`);
         }

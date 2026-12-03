@@ -3,6 +3,12 @@
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
 ## 2026-12-03
+- **As 11 diferenças (docs/ROADMAP_11.md), todas implementadas:**
+  - Prévia antes da produção + checar e corrigir (1+4): `project.pipeline` grava `deploy.yml` (só publica com `public/index.html`) e `ops-check.yml`; `site.check` roda 3 etapas isoladas (código sem segredos → versão de prévia na Cloudflare, sem mexer na produção → navegador na prévia com testes gravados) e corrige até 2 vezes pela IA na própria branch; `site.promote` junta na branch padrão e confirma o deploy do commit exato.
+  - AGENTS.md (6): o chat do app lê o manual do projeto e o mantém atualizado. Logs (7): `cloudflare.worker.logs` (Workers Observability) e `supabase.logs` (endpoint `logs`, fontes fixas); Worker nasce com `[observability] enabled = true`.
+  - Varredura de segurança (8): `security.scan` (segredos no repositório, service_role, `.env`, RLS desligado, política aberta para escrita, SECURITY DEFINER sem search_path) barra crítico/alto. Revisor (9): `code.review` manda o diff para outra IA da cadeia e barra só crítico.
+  - Geração por fases (2): `project.generate` (1 commit por fase, cada fase vê a anterior). Versões e desfazer (5): `site.rollback` + Meus Apps → Versões.
+  - Issues (3): Meus Apps → Issues (rótulo `ops-bot`, só abertas pelo dono) → "Planejar no chat". Testes gravados (11): `site.test.save` + Meus Apps → Testes (senha só pelo secret `OPS_TEST_PASSWORD`). Design (10): Meus Apps → Direção visual (3 propostas em iframes isolados; a escolhida guia o chat).
 - Assistente de Conexões: contador passa a 4 itens (a republicação do próprio bot virou opcional e saiu da conta); textos explicam que as conexões são do bot e que cada app novo nasce em Meus Apps; instruções do token do GitHub corrigidas (All repositories + Administration para criar repositórios).
 - Cadastro de app: o campo Repositório valida `dono/nome` e o dono igual à conta GitHub, na hora e antes de salvar.
 - `/api/publish/*` só aceita o repositório do próprio bot (`SELF_REPO`), com mensagem apontando o caminho certo para publicar apps.
