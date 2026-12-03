@@ -51,7 +51,7 @@ const hashOf = (v: unknown) => sha256(JSON.stringify(v) ?? '');
 
 /** Referência a resultado de etapa anterior: "{{s2.ref}}". Resolvida só na execução, depois que a etapa citada termina. */
 const PH = /^\{\{([\w-]{1,40})\.([A-Za-z][\w]{0,30})\}\}$/;
-const phDummy = (field: string) => (field === 'ref' ? 'abcdefghij0123456789' : 'x1y2z3');
+const phDummy = (field: string) => (field === 'ref' ? 'abcdefghij0123456789' : /url$/i.test(field) ? 'https://exemplo.workers.dev' : 'x1y2z3');
 const probeParams = (p: Record<string, unknown>) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, typeof v === 'string' && PH.test(v) ? phDummy(PH.exec(v)![2]!) : v]));
 function resolveParams(task: Task, s: Step): string | null {
   for (const [k, v] of Object.entries(s.params)) {

@@ -87,7 +87,7 @@ export interface ProjectBinding { projectId: string; accountId: string; projectR
 
 /* ───────── Assistente de Conexões ───────── */
 export interface ProviderConnection {
-  id: string; provider: 'github' | 'cloudflare' | 'anthropic' | 'gemini' | 'groq' | 'openrouter' | 'deepseek' | 'openai' | 'mistral' | 'huggingface' | 'pollinations' | 'segmind' | 'neon'; label: string;
+  id: string; provider: 'github' | 'cloudflare' | 'anthropic' | 'gemini' | 'groq' | 'openrouter' | 'deepseek' | 'openai' | 'mistral' | 'huggingface' | 'pollinations' | 'segmind' | 'neon' | 'compat'; label: string; /** Só para 'compat': endereço base (https) e modelo da IA compatível com a OpenAI. */ baseUrl?: string; model?: string;
   status: 'active' | 'invalid' | 'revoked'; details: string[]; warnings: string[]; lastCheckedAt: number; repo?: string;
 }
 export interface MigrationStatus { name: string; state: 'applied' | 'adopted' | 'pending' | 'diverged' }

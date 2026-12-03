@@ -19,9 +19,10 @@ export function detectKind(message: string): AiKind {
 
 /** Ordem padrão (melhor primeiro) para quem tem nível gratuito. Só reordena as IAs que você já conectou; as não ranqueadas vão ao fim, na sua ordem. */
 export const DEFAULT_RANK: Record<'text' | 'code' | 'saas', LlmProvider[]> = {
-  text: ['anthropic', 'gemini', 'mistral', 'groq', 'openai', 'openrouter', 'deepseek', 'workers-ai', 'huggingface', 'pollinations'],
-  code: ['anthropic', 'deepseek', 'gemini', 'openrouter', 'groq', 'mistral', 'openai', 'workers-ai', 'huggingface', 'pollinations'],
-  saas: ['anthropic', 'gemini', 'deepseek', 'openrouter', 'groq', 'mistral', 'openai', 'workers-ai', 'huggingface', 'pollinations'],
+  // 'compat' (IA que você mesmo cadastrou) vem logo depois do Claude: se você a adicionou, é porque quer usá-la
+  text: ['anthropic', 'compat', 'gemini', 'mistral', 'groq', 'openai', 'openrouter', 'deepseek', 'workers-ai', 'huggingface', 'pollinations'],
+  code: ['anthropic', 'compat', 'deepseek', 'gemini', 'openrouter', 'groq', 'mistral', 'openai', 'workers-ai', 'huggingface', 'pollinations'],
+  saas: ['anthropic', 'compat', 'gemini', 'deepseek', 'openrouter', 'groq', 'mistral', 'openai', 'workers-ai', 'huggingface', 'pollinations'],
 };
 export const DEFAULT_MEDIA_RANK: Record<'image' | 'video', MediaProvider[]> = { image: ['pollinations', 'huggingface', 'segmind'], video: ['huggingface', 'segmind'] };
 
@@ -33,7 +34,7 @@ export function orderBy<T extends string>(list: readonly T[], rank: readonly str
 /** Ids que o bot sabe usar: só estes entram na ordem automática; o resto da busca é sugestão para você conectar. */
 export const SUPPORTED: Record<string, AiKind[]> = {
   anthropic: ['text', 'code', 'saas'], gemini: ['text', 'code', 'saas'], groq: ['text', 'code', 'saas'], openrouter: ['text', 'code', 'saas'], deepseek: ['text', 'code', 'saas'],
-  mistral: ['text', 'code', 'saas'], openai: ['text', 'code', 'saas'], 'workers-ai': ['text', 'code', 'saas'], huggingface: ['text', 'code', 'saas', 'image', 'video'], pollinations: ['text', 'image'], segmind: ['image', 'video'],
+  mistral: ['text', 'code', 'saas'], openai: ['text', 'code', 'saas'], 'workers-ai': ['text', 'code', 'saas'], huggingface: ['text', 'code', 'saas', 'image', 'video'], pollinations: ['text', 'image'], segmind: ['image', 'video'], compat: ['text', 'code', 'saas'],
 };
 const ALIAS: [RegExp, string][] = [[/anthropic|claude/i, 'anthropic'], [/gemini|google ai studio/i, 'gemini'], [/groq/i, 'groq'], [/openrouter/i, 'openrouter'], [/deepseek/i, 'deepseek'], [/mistral/i, 'mistral'],
   [/openai|chatgpt|gpt-/i, 'openai'], [/workers ai|cloudflare/i, 'workers-ai'], [/hugging ?face/i, 'huggingface'], [/pollinations/i, 'pollinations'], [/segmind/i, 'segmind']];

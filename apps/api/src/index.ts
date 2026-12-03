@@ -10,7 +10,7 @@ import { CONSTITUTION_SHA, CONSTITUTION_TEXT } from './constitution';
 import { AGENTS, agentFor, approveStep, cancelTask, createTask, rejectStep, retryFailed, tick, validatePlan, type Deps, type StepSpec, type Task } from '@uob/engine';
 import { buildTools, cleanApp, siteWorkerName, type Ports } from './tools';
 import { AI_KINDS, BASE_CATALOG, DEFAULT_MEDIA_RANK, DEFAULT_RANK, KIND_LABEL, SUPPORTED, detectKind, orderBy, providerId, type AiKind, type FoundAi } from './airank';
-import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, verifyNeon, neonProjects, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, asText, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
+import { DEFAULT_MODELS, KEY_PROVIDERS, LlmError, badBaseUrl, listModels, pickModel, verifyCompat, askOpenAICompat, askWorkersAi, isProviderKey, verifyProviderKey, verifyNeon, neonProjects, type AiBinding, type LlmProvider, MIGRATIONS, askClaude, asText, extractJson, isAnthropicKey, verifyAnthropic, type ChatMsg, SupabaseManagement, apply, cloudflareAccounts, dispatchWorkflow, safeOrganizations, isSupabasePat, latestRun, migrationStatus, pickAccountForNewProject, freeSlots, putGithubSecret, setSupabaseAuthUrl, verifyCloudflare, verifyGithub, workersUrl } from '@uob/connectors';
 import { DEFAULT_MEDIA_MODELS, MEDIA_IMAGE_PROVIDERS, MEDIA_VIDEO_PROVIDERS, MediaError, POLLINATIONS_RE, SEGMIND_RE, hfMedia, pollinationsImage, segmindMedia, verifyPollinations, verifySegmind, type MediaProvider } from '@uob/connectors';
 
 export interface KV {
@@ -326,10 +326,10 @@ async function createSupabaseProject(env: Env, fetcher: typeof fetch, b: { name?
       const acc = await refresh(env, pick, fetcher); // contagem ao vivo, não a em cache
       if (freeSlots(acc) < 1) throw new HttpError(409, `A conta "${acc.label}" está no limite (${acc.projectCount}/${acc.projectLimit}). Pause ou remova um projeto, ou conecte outra conta.`);
       const api = await client(env, acc.id, fetcher, autonomous);
-      const orgs = await safeOrganizations(api); const org = b.organizationId ? orgs.find((o) => o.id === b.organizationId) : orgs[0];
+      const orgs = await safeOrganizations(api); const org = b.organizationId ? orgs.find((o) => o.id === b.organizationId || o.slug === b.organizationId) : orgs[0];
       if (!org) throw new HttpError(409, 'Nenhuma organização acessível por esse token.');
       const raw = crypto.getRandomValues(new Uint8Array(24)); const dbPass = btoa(String.fromCharCode(...raw)).replace(/[+/=]/g, 'x');
-      const created = await api.createProject({ name, organizationId: org.id, region, dbPass });
+      const created = await api.createProject({ name, organizationSlug: org.slug ?? org.id, region, dbPass });
       await env.VAULT.put(`secret:dbpass:${created.ref}`, await seal(dbPass, requireVault(env), `dbpass:${created.ref}`));
       await refresh(env, acc, fetcher).catch(() => undefined);
       await aud('supabase.project.create', `${acc.label}/${created.ref} (${region})`);
@@ -489,7 +489,7 @@ async function genMedia(env: Env, fetcher: typeof fetch, kind: 'image' | 'video'
 }
 const MEDIA_KEEP_S = 30 * 86_400; // mídia do chat some junto com a conversa (30 dias)
 /** Pedido de imagem/vídeo no chat: escolhe o melhor provedor conectado, gera e guarda por 30 dias para aparecer na conversa. */
-async function chatMedia(env: Env, fetcher: typeof fetch, kind: 'image' | 'video', message: string, appName?: string): Promise<{ reply: string; media?: { kind: string; id: string; provider: string } }> {
+async function chatMedia(env: Env, fetcher: typeof fetch, ctx: Ctx, kind: 'image' | 'video', message: string, appName?: string): Promise<{ reply: string; media?: { kind: string; id: string; provider: string } }> {
   await credGate(env, true);
   const allowed = kind === 'image' ? MEDIA_IMAGE_PROVIDERS : MEDIA_VIDEO_PROVIDERS;
   const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');
@@ -504,7 +504,7 @@ async function chatMedia(env: Env, fetcher: typeof fetch, kind: 'image' | 'video
       if (bytes.byteLength > 20_000_000) { fails.push(`${provider}: arquivo grande demais para guardar`); continue; }
       const id = crypto.randomUUID();
       await (env.VAULT as KV).put(`media:${id}`, JSON.stringify({ kind, b64: b64(new Uint8Array(bytes)) }), { expiration: Math.floor(Date.now() / 1000) + MEDIA_KEEP_S });
-      await auditApi(env, null, fetcher, `media.${kind}.chat:${provider}`, `${model} · "${redact(message).slice(0, 60)}"`);
+      await auditApi(env, ctx, fetcher, `media.${kind}.chat:${provider}`, `${model} · "${redact(message).slice(0, 60)}"`);
       return { reply: `Pronto: ${label} gerada com ${provider} (${model}).${fails.length ? ` Antes tentei: ${fails.join(' | ')}.` : ''} Fica guardada por 30 dias junto com a conversa.\n[[midia:${kind}:${id}]]`, media: { kind, id, provider } };
     } catch (e) { if (e instanceof HttpError && (e.status === 429 || e.status === 423)) throw e; fails.push(`${provider}: ${redact(String((e as Error).message)).slice(0, 120)}`); }
   }
@@ -518,8 +518,13 @@ async function discoverAi(env: Env, fetcher: typeof fetch): Promise<AiRank> {
   try {
     const { token } = await connToken(env, 'gemini', undefined, true);
     const q = `Pesquise na web (dados atuais) as melhores IAs com API que tenham chave/token GRATUITO e NÃO exijam cartão de crédito, para estas categorias: text (texto em português), code (programação), saas (planejar e gerar app web completo), image (gerar imagem), video (gerar vídeo). Responda SOMENTE com JSON: {"items":[{"name":"...","kinds":["text"],"url":"https://onde pegar a chave","free":"limite gratuito em poucas palavras","noCard":true,"why":"por que é boa, curto"}]}. Até 20 itens, os melhores primeiro em cada categoria. Não invente: se não tiver certeza de que não pede cartão, use "noCard": false.`;
-    const r = await fetcher('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent', { method: 'POST', headers: { 'x-goog-api-key': token, 'content-type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: q }] }], tools: [{ google_search: {} }] }) });
-    if (!r.ok) throw new Error(`Gemini respondeu ${r.status}`);
+    // Modelos com "Grounding with Google Search" na documentação atual; o plano grátis pode não liberar a busca (aí cai na lista base).
+    const cfgModel = (await getLlm(env)).models.gemini; let r: Response | null = null; const tried: string[] = [];
+    for (const model of [...new Set(['gemini-3.1-flash-lite', 'gemini-3.5-flash', ...(cfgModel ? [cfgModel] : [])])]) {
+      r = await fetcher(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, { method: 'POST', headers: { 'x-goog-api-key': token, 'content-type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: q }] }], tools: [{ google_search: {} }] }) });
+      if (r.ok) break; tried.push(`${model}: ${r.status}`);
+    }
+    if (!r?.ok) throw new Error(`o Gemini recusou a busca (${tried.join(', ')}); a busca do Google pode não estar liberada no plano grátis`);
     const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
     const text = (j.candidates?.[0]?.content?.parts ?? []).map((x) => x.text ?? '').join('');
     const items = ((extractJson(text) as { items?: unknown[] })?.items ?? []) as Record<string, unknown>[];
@@ -557,8 +562,18 @@ async function askChain(env: Env, fetcher: typeof fetch, llm: LlmConfig, sys: st
       if (p === 'pollinations') { await credGate(env, true); return { text: await askOpenAICompat('pollinations', '', model, sys, msgs, fetcher, CHAT_MAX_TOKENS, usage), provider: p, attempts }; }
       let token: string;
       try { token = (await connToken(env, p, undefined, true)).token; } catch (e) { if (e instanceof HttpError && e.status === 409) { attempts.push(`${p}: não conectado`); continue; } throw e; } // 423 (bloqueado) sobe: nada de credencial fora de ACTIVE
-      const text = p === 'anthropic' ? await askClaude(token, sys, msgs, fetcher, CHAT_MAX_TOKENS, model, usage) : await askOpenAICompat(p, token, model, sys, msgs, fetcher, CHAT_MAX_TOKENS, usage);
-      return { text, provider: p, attempts };
+      if (p === 'anthropic') return { text: await askClaude(token, sys, msgs, fetcher, CHAT_MAX_TOKENS, model, usage), provider: p, attempts };
+      const conn = p === 'compat' ? (await connToken(env, 'compat', undefined, true)).conn : null; const base = conn?.baseUrl;
+      const m0 = p === 'compat' ? llm.models.compat || conn?.model || '' : model;
+      try { return { text: await askOpenAICompat(p, token, m0, sys, msgs, fetcher, CHAT_MAX_TOKENS, usage, base), provider: p, attempts }; }
+      catch (e) { // modelo sumiu/foi renomeado: escolhe outro da lista do próprio provedor, tenta uma vez e grava a troca
+        if (!(e instanceof LlmError) || e.kind !== 'model') throw e;
+        const alt = pickModel(p, await listModels(p, token, fetcher, base), m0); if (!alt) throw e;
+        const text = await askOpenAICompat(p, token, alt, sys, msgs, fetcher, CHAT_MAX_TOKENS, usage, base);
+        const cur = await getConfig<Partial<LlmConfig>>(env, 'llm', {}); await env.VAULT.put('config:llm', JSON.stringify({ ...cur, models: { ...(cur.models ?? {}), [p]: alt } }));
+        attempts.push(`${p}: o modelo "${m0}" não existe mais; troquei para "${alt}"`); // a auditoria é feita por quem chamou (com a sessão do dono)
+        return { text, provider: p, attempts };
+      }
     } catch (e) {
       if (e instanceof HttpError) throw e;
       const k = classify(e); attempts.push(`${p}: ${redact(String((e as Error).message)).slice(0, 140)}`);
@@ -583,7 +598,8 @@ Regras:
 - Você NÃO aprova nada, NÃO altera políticas nem permissões. Etapas que alteram algo pedem aprovação do proprietário automaticamente.
 - Para o navegador (browser.read/browser.act), use SOMENTE os domínios que o proprietário citou; nunca faça login, aceite termos nem contorne CAPTCHA/MFA; prefira APIs/ferramentas oficiais quando existirem.
 - Nunca escreva direto na branch main: crie branch, grave arquivos nela e abra Pull Request.
-- Para CRIAR UM PROJETO NOVO a partir de uma descrição: pergunte nome do repositório (dono/nome) e stack se faltarem. SITE ESTÁTICO: github.repo.create → project.scaffold (branch "main", repositório novo; arquivos em public/ com index.html) → project.deploy. SITE COM BANCO DE DADOS (Supabase): ANTES de montar o plano, pergunte ao proprietário (1) qual conta Supabase usar (rótulo ou e-mail) e (2) o nome do projeto Supabase; NUNCA invente nem assuma esses dois. Plano: s1 github.repo.create; s2 supabase.project.create; s3 supabase.schema.apply (dependsOn s2; projectRef = "{{s2.ref}}", referência que o motor troca pelo valor real depois que s2 termina; use a mesma referência em s5); s4 project.scaffold (branch "main"; o site usa window.SUPABASE_URL/SUPABASE_PUBLISHABLE_KEY de /supabase-config.js, com supabase-js por CDN); s5 project.secrets.sync (depende de s3 e s4); s6 project.deploy (depende de s5; params opcionais vars = objeto de variáveis NÃO secretas, ex.: {\"APP_NAME\":\"Loja\"}); s7 cloudflare.worker.secrets.sync (name = o mesmo name do deploy, projectRef \"{{s2.ref}}\"; dependsOn s2 e s6: envia as chaves para os secrets do Worker depois que ele existe). SQL: toda tabela com "alter table ... enable row level security" e políticas por usuário (auth.uid()), nunca "using (true)" para anon. Ao final de todo projeto novo, acrescente uma etapa app.registry.upsert (name, repo, githubAccount, supabaseAccount, workerName (minúsculas e hífen; o mesmo name usado em project.deploy) e supabaseRef \"{{s2.ref}}\" se houver banco, status \"em_construcao\"; dependsOn a última etapa, e s2 se usar {{s2.ref}}). Chaves e senhas nunca aparecem no chat nem em arquivos: o bot as move direto para os secrets. Informe que o código não é testado automaticamente. Outros projetos ou repositório já existente: github.repo.create → project.scaffold (branch "inicial") → github.pr.open. Arquivos pequenos e completos; package.json SEM scripts install/postinstall/prepare. Nunca coloque chaves, senhas ou .env. Repositório privado, salvo pedido contrário.
+- Se o CONTEXTO trouxer um app (chat do app), use os dados dele SEM perguntar de novo: repo, conta GitHub, conta Supabase (account), nome do Worker; o nome do projeto Supabase é o nome do Worker/app, salvo se o proprietário disser outro. Pergunte só o que faltar.
+- Para CRIAR UM PROJETO NOVO a partir de uma descrição: pergunte nome do repositório (dono/nome) e stack se faltarem. SITE ESTÁTICO: github.repo.create → project.scaffold (branch "main", repositório novo; arquivos em public/ com index.html) → project.deploy. SITE COM BANCO DE DADOS (Supabase): ANTES de montar o plano, pergunte ao proprietário (1) qual conta Supabase usar (rótulo ou e-mail) e (2) o nome do projeto Supabase; NUNCA invente nem assuma esses dois. Plano: s1 github.repo.create; s2 supabase.project.create; s3 supabase.schema.apply (dependsOn s2; projectRef = "{{s2.ref}}", referência que o motor troca pelo valor real depois que s2 termina; use a mesma referência em s5); s4 project.scaffold (branch "main"; o site usa window.SUPABASE_URL/SUPABASE_PUBLISHABLE_KEY de /supabase-config.js, com supabase-js por CDN); s5 project.secrets.sync (depende de s3 e s4); s6 project.deploy (depende de s5; params opcionais vars = objeto de variáveis NÃO secretas, ex.: {\"APP_NAME\":\"Loja\"}); s7 cloudflare.worker.secrets.sync (name = o mesmo name do deploy, projectRef \"{{s2.ref}}\"; dependsOn s2 e s6: envia as chaves para os secrets do Worker depois que ele existe). s8 supabase.auth.urls (projectRef \"{{s2.ref}}\", url \"{{s6.url}}\"; dependsOn s2 e s6: libera o login e os e-mails de confirmação no endereço publicado; sem isso os links de cadastro apontam para localhost). SQL: toda tabela com "alter table ... enable row level security" e políticas por usuário (auth.uid()), nunca "using (true)" para anon. Ao final de todo projeto novo, acrescente uma etapa app.registry.upsert (name, repo, githubAccount, supabaseAccount, workerName (minúsculas e hífen; o mesmo name usado em project.deploy) e supabaseRef \"{{s2.ref}}\" se houver banco, siteUrl \"{{s6.url}}\" quando houver deploy, status \"em_construcao\"; dependsOn a última etapa, e s2 se usar {{s2.ref}}). Chaves e senhas nunca aparecem no chat nem em arquivos: o bot as move direto para os secrets. Informe que o código não é testado automaticamente. Outros projetos ou repositório já existente: github.repo.create → project.scaffold (branch "inicial") → github.pr.open. Arquivos pequenos e completos; package.json SEM scripts install/postinstall/prepare. Nunca coloque chaves, senhas ou .env. Repositório privado, salvo pedido contrário.
 - Você só PROPÕE: nunca diga que algo foi criado, feito, publicado ou concluído. Só mencione plano ou aprovação se o campo "plan" não for null; sem plano, explique o que falta. Quem executa é o motor, só depois da aprovação do proprietário.
 - Para perguntas informativas, responda em "reply" com plan null. Se o pedido for impossível com as ferramentas, diga isso.
 - Se o CONTEXTO trouxer LIÇÕES APRENDIDAS, leia antes de planejar: não repita o que já falhou; se for inevitável, avise o proprietário do risco e proponha o ajuste.
@@ -610,7 +626,12 @@ export function scopeErrors(a: AppRecord, steps: StepSpec[]): string[] {
     if (typeof p.repo === 'string' && a.githubAccount && !p.repo.includes('{{') && p.repo.split('/')[0]!.toLowerCase() !== a.githubAccount.toLowerCase()) errs.push(`${st.id}: o repositório não é da conta GitHub do app (${a.githubAccount})`);
     if (st.tool === 'project.deploy' && a.workerName && String(p.name ?? '') !== a.workerName) errs.push(`${st.id}: o Worker deste app é "${a.workerName}"; use name="${a.workerName}"`);
     if (st.tool === 'app.registry.upsert' && String(p.name ?? '').trim().toLowerCase() !== a.name.toLowerCase()) errs.push(`${st.id}: o registro só pode alterar o próprio app (${a.name})`);
-    if (['github.repo.create', 'supabase.project.create'].includes(st.tool)) errs.push(`${st.id}: criar repositório ou projeto novo não é feito no chat de um app existente`);
+    // Criar é permitido só para o que o PRÓPRIO app registrou e ainda não existe (fluxo "Adicionar App" → chat do app).
+    if (st.tool === 'github.repo.create' && (!a.repo || String(p.repo ?? '').toLowerCase() !== a.repo.toLowerCase())) errs.push(`${st.id}: no chat deste app só dá para criar o repositório dele (${a.repo ?? 'cadastre o usuário do GitHub no app'})`);
+    if (st.tool === 'supabase.project.create') {
+      if (a.supabaseRef) errs.push(`${st.id}: este app já tem projeto Supabase (${a.supabaseRef})`);
+      else if (a.supabaseAccount && String(p.account ?? '').trim().toLowerCase() !== a.supabaseAccount.toLowerCase()) errs.push(`${st.id}: a conta Supabase deste app é "${a.supabaseAccount}"`);
+    }
   }
   return errs;
 }
@@ -641,7 +662,7 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
   if (files.length) message += `\n\n<ANEXOS>\n${files.join('\n---\n')}\n</ANEXOS>`;
   if (kind === 'image' || kind === 'video') { // pedido de imagem/vídeo: gera direto (é você pedindo; mesma cota e travas do painel)
     let nm: string | undefined; if (b.appId !== undefined && /^[a-z0-9-]{1,50}$/.test(String(b.appId))) { const raw = await env.VAULT.get(appKey(String(b.appId))); nm = raw ? (JSON.parse(raw) as AppRecord).name : undefined; }
-    const r = await chatMedia(env, fetcher, kind, redact(String(b.message ?? '').trim().slice(0, 1500)), nm);
+    const r = await chatMedia(env, fetcher, ctx, kind, redact(String(b.message ?? '').trim().slice(0, 1500)), nm);
     await auditApi(env, ctx, fetcher, `chat.${kind}`, redact(message).slice(0, 120)); return { ...r, plan: null, kind };
   }
   const deps = await engineDeps(env, fetcher);
@@ -667,6 +688,7 @@ async function chat(env: Env, fetcher: typeof fetch, ctx: Ctx, req: Request): Pr
     try { got = await askChain(env, fetcher, llm, sys, msgs, usage, skip); }
     catch (e) { if (skip.size && e instanceof HttpError) { errs = out.plan ? lastErrs : []; break; } throw e; } // nenhuma outra IA disponível: devolve o último motivo
     const { text: rawText, provider, attempts } = got; used_ = { provider, attempts }; const text = asText(rawText);
+    for (const a of attempts) if (/não existe mais; troquei/.test(a)) await auditApi(env, ctx, fetcher, 'ai.model.autofix', a.slice(0, 200));
     await bump(env, dayKey, { calls: 1, ...usage }); await bump(env, monKey, { calls: 1, ...usage });
     try { out = extractJson(text) as typeof out; } catch (e) {
       errs = [(e as Error).message]; out = { reply: text.slice(0, 600), plan: null };
@@ -973,12 +995,23 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
 
     /* ── GitHub / Cloudflare: valida o token, cifra no cofre, guarda só metadados ── */
     if (pathname === '/api/connections' && m === 'GET') return json(await readAll<ProviderConnection>(env, 'meta:conn:'));
-    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|neon|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface|segmind|pollinations)$/);
+    const prov = pathname.match(/^\/api\/connections\/(github|cloudflare|neon|anthropic|gemini|groq|openrouter|deepseek|openai|mistral|huggingface|segmind|pollinations|compat)$/);
     if (prov && m === 'POST') {
       const provider = prov[1] as ProviderConnection['provider'];
-      const b = await body<{ label?: string; token?: string; repo?: string }>(req);
+      const b = await body<{ label?: string; token?: string; repo?: string; baseUrl?: string; model?: string }>(req);
       const token = String(b.token ?? '').trim();
-      if (token.length < 20 || token.length > 400 || /\s/.test(token)) throw new HttpError(400, 'Token inválido.');
+      if (token.length < (provider === 'compat' ? 8 : 20) || token.length > 400 || /\s/.test(token)) throw new HttpError(400, 'Token inválido.');
+      if (provider === 'compat') { // qualquer IA no formato OpenAI (endereço, chave e modelo informados pelo dono)
+        const baseUrl = String(b.baseUrl ?? '').trim().replace(/\/+$/, ''); const bad = badBaseUrl(baseUrl); if (bad) throw new HttpError(400, bad);
+        const model = String(b.model ?? '').trim(); if (model && !/^[\w@./:+-]{1,100}$/.test(model)) throw new HttpError(400, 'Modelo inválido.');
+        const v = await verifyCompat(baseUrl, token, model, fetcher); if (!v.ok) throw new HttpError(400, v.error ?? 'Recusado.');
+        for (const old of (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.provider === 'compat' && c.status === 'active')) { await env.VAULT.delete(`secret:conn:${old.id}`); await env.VAULT.put(`meta:conn:${old.id}`, JSON.stringify({ ...old, status: 'revoked' })); } // uma IA compatível por vez
+        const id = crypto.randomUUID(); const label = String(b.label ?? '').trim().slice(0, 60) || new URL(baseUrl).hostname;
+        await env.VAULT.put(`secret:conn:${id}`, await seal(token, requireVault(env), id));
+        const conn: ProviderConnection = { id, provider, label, status: 'active', details: v.details, warnings: v.warnings, lastCheckedAt: Date.now(), baseUrl, model: v.model! };
+        await env.VAULT.put(`meta:conn:${id}`, JSON.stringify(conn)); await aud('connection.add:compat', `${label} · ${new URL(baseUrl).hostname} · ${v.model}`);
+        return json(conn, 201);
+      }
       const label = String(b.label ?? '').trim().slice(0, 60) || (provider === 'github' ? 'GitHub' : provider === 'cloudflare' ? 'Cloudflare' : provider === 'anthropic' ? 'Claude API' : provider);
       if (provider === 'segmind' && !SEGMIND_RE.test(token)) throw new HttpError(400, 'Chave da Segmind inválida (começa com SG_).');
       if (provider === 'pollinations' && !POLLINATIONS_RE.test(token)) throw new HttpError(400, 'Chave da Pollinations inválida (começa com sk_ ou pk_).');
@@ -1190,8 +1223,10 @@ export async function handle(req: Request, env0: Env, fetcher: typeof fetch = ((
     if (pathname === '/api/watchdog' && m === 'GET') { await requireOwner(req, env, fetcher); return json({ last: await getConfig(env, 'watchdog', null), rules: { falhasPausa: FAIL_PAUSE, falhasDesativa: FAIL_DISABLE, janelaMin: WINDOW_MS / 60000 } }); }
     if (pathname === '/api/llm/status' && m === 'GET') { // quem está conectado, ordem da cadeia e quem respondeu por último (nenhuma chave sai daqui)
       const llm = await getLlm(env); const conns = (await readAll<ProviderConnection>(env, 'meta:conn:')).filter((c) => c.status === 'active');
-      return json({ chain: llm.chain, writeProviders: llm.writeProviders, models: { ...DEFAULT_MODELS, anthropic: llm.model, ...llm.models },
-        providers: [...KEY_PROVIDERS, 'workers-ai', 'pollinations'].map((p) => ({ id: p, connected: p === 'workers-ai' ? Boolean(env.AI) : p === 'pollinations' ? true : conns.some((c) => c.provider === p), inChain: (llm.chain as string[]).includes(p), pausedUntil: cooldown.get(p) ?? 0 })),
+      const compat = conns.find((c) => c.provider === 'compat');
+      return json({ chain: llm.chain, writeProviders: llm.writeProviders, models: { ...DEFAULT_MODELS, anthropic: llm.model, ...(compat?.model ? { compat: compat.model } : {}), ...llm.models },
+        compat: compat ? { label: compat.label, host: new URL(compat.baseUrl ?? 'https://x.invalid').hostname } : null,
+        providers: [...KEY_PROVIDERS, 'workers-ai', 'pollinations', 'compat'].map((p) => ({ id: p, connected: p === 'workers-ai' ? Boolean(env.AI) : p === 'pollinations' ? true : conns.some((c) => c.provider === p), inChain: (llm.chain as string[]).includes(p), pausedUntil: cooldown.get(p) ?? 0 })),
         last: await getConfig(env, 'llmlast', null) });
     }
     if (pathname === '/api/media/status' && m === 'GET') {

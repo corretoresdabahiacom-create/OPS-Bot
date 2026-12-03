@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { SovereignCore, MapStore, dispatch, type SovOp } from '../../../apps/api/src/sovereign';
 import { describe, expect, it } from 'vitest';
 import { __resetLlmState, handle, resume, type Env, type KV } from '../../../apps/api/src/index';
@@ -15,7 +16,7 @@ const GH_TOKEN = 'ghp_' + 'z'.repeat(36);
 
 const mint = (iat?: number) => `h.${btoa(JSON.stringify({ aal: 'aal2', ...(iat ? { iat } : {}) })).replace(/=+$/, '')}.s`;
 function world(opts: { legacy?: boolean } = {}) {
-  __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const pushCalls: string[] = []; const sbCreated: { name: string; organization_id: string; region: string; db_pass: string }[] = []; let sbProjects: { id: string; name: string; region: string; status: string; organization_id: string }[] = []; const prov: Record<string, string> = {}; const provCalls: string[] = []; let aiMode = 'off'; const mediaCalls: string[] = []; let mediaMode = 'ok';
+  __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const pushCalls: string[] = []; const sbCreated: { name: string; organization_slug?: string; organization_id?: string; region?: string; region_selection?: { type: string; code: string }; db_pass: string }[] = []; let sbProjects: { id: string; name: string; region: string; status: string; organization_id: string }[] = []; const prov: Record<string, string> = {}; const models: Record<string, string[]> = {}; const provCalls: string[] = []; let aiMode = 'off'; const mediaCalls: string[] = []; let mediaMode = 'ok';
   const env: Env = { SELF_REPO: 'dono/app', ENVIRONMENT: 'test', VAULT_KEY: KEY, SUPABASE_URL: 'https://auth.test', SUPABASE_PUBLISHABLE_KEY: 'pk', VAULT: kv };
   const core = new SovereignCore(new MapStore());
   let doDown = false, pgDown = false, keyHash = ''; let provisionAllowed = true; const rpc = fakeRpc();
@@ -30,7 +31,9 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.includes('/rpc/sov_provision')) { if (!provisionAllowed) return new Response('{}', { status: 403 }); keyHash = JSON.parse(String(init!.body)).p_hash; return new Response('true'); }
     if (url.includes('/rpc/sov_rpc')) { const b = JSON.parse(String(init!.body)); if (pgDown) return new Response('{}', { status: 503 }); if (!keyHash || (await sha256(b.p_key)) !== keyHash) return new Response('{"message":"denied"}', { status: 400 }); return new Response(JSON.stringify(await rpc.call(b.p_op, b.p_args))); }
     if (url.includes('/rpc/audit_verify')) return new Response(JSON.stringify([{ ok: chainOk, total: 3, broken_seq: chainOk ? null : 2 }]));
+    if (url.endsWith('/models') && method === 'GET' && models[new URL(url).host]) return new Response(JSON.stringify({ data: models[new URL(url).host]!.map((id) => ({ id })) }));
     if (/generativelanguage\.googleapis\.com|api\.groq\.com|openrouter\.ai|api\.deepseek\.com|api\.openai\.com|api\.mistral\.ai|router\.huggingface\.co/.test(url) && method === 'GET') return new Response('{}');
+    if (url.endsWith('/chat/completions') && prov[new URL(url).host] === 'gone' && !models[new URL(url).host]!.includes(JSON.parse(String(init?.body)).model)) { provCalls.push(new URL(url).host); return new Response(JSON.stringify({ error: { message: `The model ${JSON.parse(String(init?.body)).model} does not exist` } }), { status: 404 }); }
     if (url.endsWith('/chat/completions')) { const host = new URL(url).host; provCalls.push(host); const md = prov[host] ?? 'ok'; if (md === 'credit') return new Response(JSON.stringify({ error: { message: 'Insufficient Balance' } }), { status: 402 }); if (md === 'down') return new Response('{}', { status: 503 }); return new Response(JSON.stringify({ choices: [{ message: { content: llm.shift() ?? '{"reply":"ok via reserva","plan":null}' } }], usage: { prompt_tokens: 5, completion_tokens: 5 } })); }
     if (url.startsWith('https://api.anthropic.com/v1/messages') && claudeCredit) { provCalls.push('anthropic'); return new Response(JSON.stringify({ error: { message: 'Your credit balance is too low to access the Anthropic API.' } }), { status: 400 }); }
     if (url.startsWith('https://api.anthropic.com/v1/messages')) provCalls.push('anthropic');
@@ -41,7 +44,7 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url.startsWith('https://gen.pollinations.ai/image/')) { mediaCalls.push(url); return mediaMode === 'fail' ? new Response('erro', { status: 503 }) : new Response(new Uint8Array([1, 2, 3])); }
     if (url.startsWith('https://router.huggingface.co/hf-inference/models/')) { mediaCalls.push(url); return mediaMode === 'fail' ? new Response('dormindo', { status: 503 }) : mediaMode === 'auth' ? new Response('', { status: 401 }) : new Response(new Uint8Array([4, 5, 6])); }
     if (url === 'https://api.segmind.com/v1/sdxl1.0-txt2img' && init?.method === 'POST') { mediaCalls.push(url); const d = JSON.parse(String(init.body)) as { prompt: string }; if (d.prompt === 'teste') return mediaMode === 'auth' ? new Response('', { status: 401 }) : new Response(new Uint8Array([9])); return mediaMode === 'fail' ? new Response('', { status: 402 }) : new Response(new Uint8Array([7, 8])); }
-    if (url.startsWith('https://api.supabase.com/v1/organizations')) return new Response(JSON.stringify([{ id: 'org-1', name: 'Minha Org' }]));
+    if (url.startsWith('https://api.supabase.com/v1/organizations')) return new Response(JSON.stringify([{ id: 'org-1', slug: 'minha-org-slug', name: 'Minha Org' }]));
     if (url === 'https://api.supabase.com/v1/projects' && init?.method === 'POST') { sbCreated.push(JSON.parse(String(init.body))); return new Response(JSON.stringify({ id: 'newref123', name: JSON.parse(String(init.body)).name, status: 'COMING_UP' }), { status: 201 }); }
     if (url === 'https://api.supabase.com/v1/projects') return new Response(JSON.stringify(sbProjects));
     if (url.startsWith('https://auth.test/auth/v1/logout')) { logouts.push(url); return new Response(null, { status: 204 }); }
@@ -55,7 +58,7 @@ function world(opts: { legacy?: boolean } = {}) {
   };
   const post = (path: string, b?: unknown) => handle(new Request(`https://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: b ? JSON.stringify(b) : undefined }), env, f);
   const get = (path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${tok}` } }), env, f);
-  return { pushCalls, mediaCalls, setMediaMode: (m: string) => { mediaMode = m; }, sbCreated, setSb: (n: number) => { sbProjects = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `p${i}`, region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'org-1' })); }, setClaudeCredit: (v: boolean) => { claudeCredit = v; }, prov, provCalls, setAi: (m: string) => { aiMode = m; if (m === 'ok') env.AI = { run: async () => ({ response: '{"reply":"ok via workers-ai","plan":null}', usage: { prompt_tokens: 3, completion_tokens: 3 } }) }; if (m === 'fail') env.AI = { run: async () => { throw new Error('neurons quota exceeded'); } }; }, setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
+  return { models, pushCalls, mediaCalls, setMediaMode: (m: string) => { mediaMode = m; }, sbCreated, setSb: (n: number) => { sbProjects = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `p${i}`, region: 'sa-east-1', status: 'ACTIVE_HEALTHY', organization_id: 'org-1' })); }, setClaudeCredit: (v: boolean) => { claudeCredit = v; }, prov, provCalls, setAi: (m: string) => { aiMode = m; if (m === 'ok') env.AI = { run: async () => ({ response: '{"reply":"ok via workers-ai","plan":null}', usage: { prompt_tokens: 3, completion_tokens: 3 } }) }; if (m === 'fail') env.AI = { run: async () => { throw new Error('neurons quota exceeded'); } }; }, setDoDown: (v: boolean) => { doDown = v; }, setPgDown: (v: boolean) => { pgDown = v; }, denyProvision: () => { provisionAllowed = false; }, rpc, inputs: () => lastInputs, setPrivate: (v: boolean) => { repoPrivate = v; }, handleRaw: (r: Request) => handle(r, env, f), core, logouts, token: () => tok, relogin: () => { tok = mint(Math.floor(Date.now() / 1000) + 30); }, setChain: (v: boolean) => { chainOk = v; }, setLlmDown: (v: boolean) => { llmDown = v; }, llm, prompts, kv, env, audits, refs, calls, post, get, f, ready: async () => {
     await kv.put('secret:conn:c1', await seal(GH_TOKEN, KEY, 'c1'));
     await kv.put('meta:conn:c1', JSON.stringify({ id: 'c1', provider: 'github', label: 'gh', status: 'active', details: [], warnings: [], lastCheckedAt: 1 }));
   } };
@@ -1038,6 +1041,34 @@ describe('IA em cadeia (Claude → reservas)', () => {
     const d = (await (await w.post('/api/ai/discover')).json()) as { source: string; found: { noCard: boolean }[]; current: Record<string, string[]> };
     expect(d.source).toBe('base'); expect(d.found.every((f) => f.noCard)).toBe(true); expect(d.current.image?.[0]).toBe('pollinations');
   });
+  it('modelo que sumiu: o bot escolhe outro da lista do provedor, responde e grava a troca', async () => {
+    const w = world(); await w.ready(); await connect(w, 'groq', GROQ); await w.post('/api/ai/auto', { auto: false });
+    await w.post('/api/policy', { llm: { chain: ['groq'], models: { groq: 'modelo-velho' } } });
+    w.prov['api.groq.com'] = 'gone'; w.models['api.groq.com'] = ['whisper-large-v3', 'llama-4-scout-17b', 'llama-3.3-70b-versatile'];
+    const r = (await (await w.post('/api/chat', { message: 'olá' })).json()) as { reply: string };
+    expect(r.reply).not.toMatch(/Nenhuma IA/); expect(w.provCalls).toEqual(['api.groq.com', 'api.groq.com']);
+    expect(((await (await w.get('/api/llm/status')).json()) as { models: Record<string, string> }).models.groq).toBe('llama-4-scout-17b');
+    expect(w.audits).toContain('ai.model.autofix');
+  });
+  it('IA compatível (formato OpenAI): só https público, confere /models, entra na cadeia e responde', async () => {
+    const w = world(); await w.ready(); await w.post('/api/ai/auto', { auto: false });
+    for (const bad of ['http://api.exemplo.com/v1', 'https://localhost/v1', 'https://10.0.0.1/v1', 'https://user:pw@api.exemplo.com/v1', 'https://intranet/v1'])
+      expect((await w.post('/api/connections/compat', { token: 'k'.repeat(30), baseUrl: bad, model: 'm1' })).status).toBe(400);
+    w.models['api.exemplo.com'] = ['m1', 'text-embedding-x'];
+    expect((await w.post('/api/connections/compat', { token: 'k'.repeat(30), baseUrl: 'https://api.exemplo.com/v1', model: 'nao-existe' })).status).toBe(400);
+    const c = (await (await w.post('/api/connections/compat', { label: 'Exemplo', token: 'k'.repeat(30), baseUrl: 'https://api.exemplo.com/v1/' })).json()) as { model: string; baseUrl: string };
+    expect(c.model).toBe('m1'); expect(c.baseUrl).toBe('https://api.exemplo.com/v1'); expect(JSON.stringify(c)).not.toContain('kkkk');
+    await w.post('/api/policy', { llm: { chain: ['compat'] } });
+    const r = (await (await w.post('/api/chat', { message: 'olá' })).json()) as { reply: string };
+    expect(r.reply).not.toMatch(/Nenhuma IA/); expect(w.provCalls).toEqual(['api.exemplo.com']);
+  });
+  it('escolha de modelo: ignora embeddings/áudio/imagem e prefere o estável mais novo', async () => {
+    const { pickModel, badBaseUrl } = await import('@uob/connectors');
+    expect(pickModel('gemini', ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.8-flash-preview', 'gemini-embedding-2', 'gemini-3.5-flash-lite'])).toBe('gemini-3.5-flash');
+    expect(pickModel('openrouter', ['openai/gpt-5', 'qwen/qwen3-coder:free', 'meta-llama/llama-3.3-70b-instruct:free'])).toMatch(/:free$/);
+    expect(pickModel('groq', ['whisper-large-v3', 'playai-tts'])).toBeNull();
+    expect(badBaseUrl('https://api.cerebras.ai/v1')).toBeNull(); expect(badBaseUrl('https://192.168.0.2/v1')).toMatch(/IP|público/);
+  });
   it('ordem da cadeia é do dono: DeepSeek primeiro ⇒ Claude nem é chamado', async () => {
     const w = world(); await w.ready(); await connect(w, 'anthropic', KA); await connect(w, 'deepseek', DS);
     await w.post('/api/ai/auto', { auto: false }); // escolha automática desligada: vale a ordem do dono
@@ -1117,6 +1148,8 @@ describe('Criação automática de projeto Supabase (14.4)', () => {
     const r = await w.post('/api/supabase/projects', { name: 'novo-projeto', confirm: true }); expect(r.status).toBe(201);
     const txt = await r.text(); expect(txt).toContain('newref123');
     expect(w.sbCreated.length).toBe(1); const pass = w.sbCreated[0]!.db_pass; expect(pass.length).toBeGreaterThanOrEqual(24);
+    // formato atual da Management API: organization_slug + region_selection (organization_id/region estão obsoletos)
+    expect(w.sbCreated[0]).toMatchObject({ organization_slug: 'minha-org-slug', region_selection: { type: 'specific', code: 'sa-east-1' } }); expect(w.sbCreated[0]!.organization_id).toBeUndefined();
     expect(txt).not.toContain(pass);
     const raw = await w.kv.get('secret:dbpass:newref123'); expect(raw).toBeTruthy(); expect(raw).not.toContain(pass); // cifrada
   });

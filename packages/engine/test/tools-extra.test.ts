@@ -290,6 +290,33 @@ describe('Supabase: criar projeto, aplicar schema e levar chaves', () => {
     ];
     expect(validatePlan(specs, tools)).toEqual([]);
   });
+  it('SaaS completo (9 etapas): banco, código, chaves, deploy, chaves do Worker, login no endereço publicado e registro', async () => {
+    const { validatePlan } = await import('@uob/engine'); const { tools } = sbWorld(); const repo = 'eu/site';
+    const specs = [
+      { id: 's1', tool: 'github.repo.create', params: { repo } },
+      { id: 's2', tool: 'supabase.project.create', params: { account: 'conta a', name: 'site' } },
+      { id: 's3', tool: 'supabase.schema.apply', params: { projectRef: '{{s2.ref}}', name: 'inicial', sql }, dependsOn: ['s2'] },
+      { id: 's4', tool: 'project.scaffold', params: { repo, branch: 'main', files }, dependsOn: ['s1'] },
+      { id: 's5', tool: 'project.secrets.sync', params: { repo, projectRef: '{{s2.ref}}' }, dependsOn: ['s2', 's3', 's4'] },
+      { id: 's6', tool: 'project.deploy', params: { repo, name: 'site' }, dependsOn: ['s5'] },
+      { id: 's7', tool: 'cloudflare.worker.secrets.sync', params: { name: 'site', projectRef: '{{s2.ref}}' }, dependsOn: ['s2', 's6'] },
+      { id: 's8', tool: 'supabase.auth.urls', params: { projectRef: '{{s2.ref}}', url: '{{s6.url}}' }, dependsOn: ['s2', 's6'] },
+      { id: 's9', tool: 'app.registry.upsert', params: { name: 'Site', repo, githubAccount: 'eu', supabaseAccount: 'conta a', workerName: 'site', supabaseRef: '{{s2.ref}}', siteUrl: '{{s6.url}}', status: 'em_construcao' }, dependsOn: ['s2', 's6', 's8'] },
+    ];
+    expect(validatePlan(specs, tools)).toEqual([]);
+    expect(agentFor(tools['supabase.auth.urls']!)).toBe('database');
+  });
+  it('login no endereço publicado: preserva as URLs que já existiam, recusa localhost e confere o resultado', async () => {
+    let cfg = { site_url: 'http://localhost:3000', uri_allow_list: 'http://localhost:5173' }; const patches: unknown[] = [];
+    const api = { authConfig: async () => cfg, setAuthUrls: async (_r: string, site: string, allow: string[]) => { patches.push({ site, allow }); cfg = { site_url: site, uri_allow_list: allow.join(',') }; } };
+    const { tools } = mk(() => undefined, { supabase: async () => api }); const t = tools['supabase.auth.urls']!;
+    const p = { projectRef: REF, url: 'https://site.conta.workers.dev/' };
+    expect(t.validate(p)).toBeNull(); expect(t.validate({ ...p, url: 'http://site.dev' })).toMatch(/url/); expect(t.validate({ ...p, url: 'https://localhost.dev' })).toMatch(/url/);
+    expect((await t.check!(p, {} as never)).state).toBe('absent');
+    expect(await t.run(p, {} as never)).toEqual({ siteUrl: 'https://site.conta.workers.dev', redirects: 3 });
+    expect(patches[0]).toEqual({ site: 'https://site.conta.workers.dev', allow: ['http://localhost:5173', 'https://site.conta.workers.dev', 'https://site.conta.workers.dev/**'] });
+    expect((await t.check!(p, {} as never)).state).toBe('done'); expect(await t.verify!(p, {} as never, {} as never)).toBe(true);
+  });
 });
 
 describe('Cloudflare: variáveis e secrets do Worker', () => {
@@ -359,5 +386,13 @@ describe('Cloudflare: variáveis e secrets do Worker', () => {
       return new Response(JSON.stringify({ projects: [{ id: 'p1', name: 'calendario' }] }), { status: 200 }); }) as unknown as typeof fetch;
     const r = await verifyNeon('napi_ok', f); expect(r.ok).toBe(true); expect(r.details[0]).toContain('calendario');
     const bad = await verifyNeon('x', (async () => new Response('{}', { status: 401 })) as unknown as typeof fetch); expect(bad.ok).toBe(false);
+  });
+  it('chat do app: pode criar o repositório e o banco do PRÓPRIO app (fluxo Adicionar App), nunca de outro', async () => {
+    const { scopeErrors } = await import('../../../apps/api/src/index.js');
+    const app = { id: 'calendario', name: 'Calendário', repo: 'eu/calendario', githubAccount: 'eu', supabaseAccount: 'conta a', workerName: 'calendario', status: 'planejado', createdAt: 0, updatedAt: 0 } as const;
+    expect(scopeErrors(app as never, [{ id: 's1', tool: 'github.repo.create', params: { repo: 'eu/calendario' } }, { id: 's2', tool: 'supabase.project.create', params: { account: 'Conta A', name: 'calendario' } }])).toEqual([]);
+    expect(scopeErrors(app as never, [{ id: 's1', tool: 'github.repo.create', params: { repo: 'eu/outro' } }]).join()).toMatch(/só dá para criar o repositório dele/);
+    expect(scopeErrors(app as never, [{ id: 's2', tool: 'supabase.project.create', params: { account: 'outra', name: 'x' } }]).join()).toMatch(/conta Supabase deste app/);
+    expect(scopeErrors({ ...app, supabaseRef: 'abcdefghij0123456789' } as never, [{ id: 's2', tool: 'supabase.project.create', params: { account: 'conta a', name: 'x' } }]).join()).toMatch(/já tem projeto Supabase/);
   });
 });

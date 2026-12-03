@@ -28,7 +28,7 @@ async function denied(r: Response): Promise<Error> {
   return new Error(`Supabase recusou o token (HTTP ${r.status})${body ? `: ${body}` : ''}. Gere um token novo em Account → Access Tokens e cole inteiro, começando por sbp_.`);
 }
 /** Organizações são só informativas: sem a permissão organizations_read o bot segue sem elas. */
-export async function safeOrganizations(api: { organizations(): Promise<{ id: string; name: string }[]> }) {
+export async function safeOrganizations(api: { organizations(): Promise<{ id: string; slug?: string; name: string }[]> }) {
   try { return await api.organizations(); } catch (e) {
     if (e instanceof PermissionError && e.missing.every((m) => m === 'organizations_read')) return [];
     throw e;
@@ -48,16 +48,18 @@ export class SupabaseManagement {
     if (!r.ok) throw new Error(`Supabase API ${r.status}`);
     return r.json() as Promise<T>;
   }
-  organizations() { return this.get<{ id: string; name: string }[]>('/v1/organizations'); }
+  /** `slug` é o identificador atual; `id` está obsoleto na API (mantido só para contas antigas). */
+  organizations() { return this.get<{ id: string; slug?: string; name: string }[]>('/v1/organizations'); }
   async projects(): Promise<SupabaseProjectInfo[]> {
     const list = await this.get<{ id: string; name: string; region: string; status: string; organization_id: string }[]>('/v1/projects');
     return list.map((p) => ({ ref: p.id, name: p.name, region: p.region, status: p.status, organizationId: p.organization_id }));
   }
   /** Cria um projeto. A senha do banco é gerada pelo chamador e nunca volta nesta resposta. */
-  async createProject(a: { name: string; organizationId: string; region: string; dbPass: string }): Promise<{ ref: string; name: string; status: string }> {
+  /** API atual: `organization_slug` é obrigatório e a região vai em `region_selection` (`organization_id` e `region` estão obsoletos). */
+  async createProject(a: { name: string; organizationSlug: string; region: string; dbPass: string }): Promise<{ ref: string; name: string; status: string }> {
     const r = await this.fetcher(`${SUPABASE_API}/v1/projects`, {
       method: 'POST', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json', 'user-agent': 'uob-bot/1.0' },
-      body: JSON.stringify({ name: a.name, organization_id: a.organizationId, region: a.region, db_pass: a.dbPass }),
+      body: JSON.stringify({ name: a.name, organization_slug: a.organizationSlug, region_selection: { type: 'specific', code: a.region }, db_pass: a.dbPass }),
     });
     if (r.status === 401 || r.status === 403) throw await denied(r);
     if (!r.ok) throw new Error(`Supabase recusou criar o projeto (${r.status}): ${(await r.text()).slice(0, 300)}`);
@@ -70,6 +72,16 @@ export class SupabaseManagement {
     const pick = (...names: string[]) => list.find((k) => k.api_key && (names.includes(String(k.type)) || names.includes(String(k.name))))?.api_key ?? null;
     const publishable = pick('publishable', 'anon'); if (!publishable) throw new Error('O projeto não tem chave pública (publishable/anon).');
     return { url: `https://${ref}.supabase.co`, publishable, secret: pick('secret', 'service_role') };
+  }
+  /** Configuração de login (Auth) do projeto: só os campos de URL que o bot usa. */
+  authConfig(ref: string) { return this.get<{ site_url?: string | null; uri_allow_list?: string | null }>(`/v1/projects/${encodeURIComponent(ref)}/config/auth`); }
+  /** PATCH /v1/projects/{ref}/config/auth (token precisa de auth_config_write). `uri_allow_list` é texto separado por vírgula. */
+  async setAuthUrls(ref: string, siteUrl: string, allow: string[]): Promise<void> {
+    const r = await this.fetcher(`${SUPABASE_API}/v1/projects/${encodeURIComponent(ref)}/config/auth`, {
+      method: 'PATCH', headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json', 'user-agent': 'uob-bot/1.0' }, body: JSON.stringify({ site_url: siteUrl, uri_allow_list: allow.join(',') }),
+    });
+    if (r.status === 401 || r.status === 403) throw await denied(r);
+    if (!r.ok) throw new Error(`Supabase recusou a configuração de login (${r.status}): ${(await r.text()).slice(0, 200)}`);
   }
   async query(ref: string, sql: string): Promise<Record<string, unknown>[]> {
     const r = await this.fetcher(`${SUPABASE_API}/v1/projects/${encodeURIComponent(ref)}/database/query`, {

@@ -213,8 +213,8 @@ export function safeEqual(a: string, b: string): boolean {
 
 /* ───────── Política configurável pelo proprietário (validação) ───────── */
 export const ALL_KINDS: OperationKind[] = ['read', 'analyze', 'logs.read', 'file.write', 'code.change', 'deps.install', 'branch.create', 'test.run', 'migration.create', 'dns.change', 'secret.write', 'config.prod', 'migration.apply', 'permission.change', 'deploy', 'database.delete', 'repo.delete', 'backup.delete', 'service.shutdown', 'ownership.change', 'billing.purchase', 'billing.limit', 'command.exec', ...SOVEREIGN_KINDS];
-export const LLM_MODELS = ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'];
-export const LLM_PROVIDER_IDS = ['anthropic', 'gemini', 'workers-ai', 'groq', 'openrouter', 'deepseek', 'openai', 'mistral', 'huggingface', 'pollinations'] as const;
+export const LLM_MODELS = ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-fable-5-2'];
+export const LLM_PROVIDER_IDS = ['anthropic', 'gemini', 'workers-ai', 'groq', 'openrouter', 'deepseek', 'openai', 'mistral', 'huggingface', 'pollinations', 'compat'] as const;
 export type LlmProviderId = (typeof LLM_PROVIDER_IDS)[number];
 /** chain: ordem de tentativa (Claude primeiro). models: modelo por provedor reserva. writeProviders: quem pode propor planos com escrita (modelos gratuitos pequenos só leem). */
 export interface LlmConfig { enabled: boolean; model: string; dailyCap: number; monthlyTokenCap: number; chain: LlmProviderId[]; models: Partial<Record<LlmProviderId, string>>; writeProviders: LlmProviderId[] }

@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { LEA_POLICY, classifyCommand, cleanAbs, insideRoots, rootOk, validateLeaJob } from '../src/lea';

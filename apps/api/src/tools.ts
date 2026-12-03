@@ -429,6 +429,19 @@ export function buildTools(ports: Ports, selfRepo?: string): Registry {
       },
       verify: async (_p, r) => SB_REF.test(String((r as { ref?: string }).ref ?? '')) }),
 
+    T({ id: 'supabase.auth.urls', label: 'Liberar o login do Supabase no endereço publicado (Site URL e URLs de retorno)', kind: 'config.prod', provider: 'supabase', environment: 'production', params: 'projectRef, url (endereço https do site publicado, ex.: o url do project.deploy)',
+      validate: (p) => first(SB_REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido', /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[\w./-]*)?$/i.test(String(p.url ?? '')) && !/localhost|127\.0\.0\.1/i.test(String(p.url)) ? null : 'url inválida (https público, sem localhost)'),
+      resource: (p) => `${p.projectRef}: login em ${p.url}`,
+      run: async (p) => {
+        const ref = String(p.projectRef); const url = String(p.url).replace(/\/+$/, ''); const api = await ports.supabase(ref);
+        const cur = await api.authConfig(ref); // preserva o que já existia (ex.: localhost para desenvolvimento)
+        const allow = new Set(String(cur.uri_allow_list ?? '').split(',').map((x) => x.trim()).filter(Boolean)); allow.add(url); allow.add(`${url}/**`);
+        await api.setAuthUrls(ref, url, [...allow]);
+        return { siteUrl: url, redirects: allow.size };
+      },
+      check: async (p) => { const ref = String(p.projectRef); const c = await (await ports.supabase(ref)).authConfig(ref); return c.site_url === String(p.url).replace(/\/+$/, '') ? { state: 'done', result: { siteUrl: c.site_url, confirmed: true } } : { state: 'absent' }; },
+      verify: async (p) => { const ref = String(p.projectRef); return (await (await ports.supabase(ref)).authConfig(ref)).site_url === String(p.url).replace(/\/+$/, ''); } }),
+
     T({ id: 'supabase.schema.apply', label: 'Criar tabelas/regras do banco (SQL revisado, RLS obrigatório)', kind: 'migration.apply', provider: 'supabase', environment: 'production', params: 'projectRef, name (id da migração), sql (todas as tabelas com RLS ligado)',
       validate: (p) => first(SB_REF.test(String(p.projectRef ?? '')) ? null : 'projectRef inválido', MIG_NAME.test(String(p.name ?? '')) ? null : 'name inválido', lintSql(p.sql)), resource: (p) => `${p.projectRef}: ${p.name}`,
       run: async (p) => {
