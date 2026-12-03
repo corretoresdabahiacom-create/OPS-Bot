@@ -145,7 +145,7 @@ describe('agentes especialistas e auditor (Fase 8)', () => {
     const tools = reg(mk('r', { agent: 'discovery' }), mk('w', { kind: 'branch.create', agent: 'cloud' }));
     const t = createTask('x', 'o', [{ id: 'a', tool: 'r' }, { id: 'b', tool: 'w' }], tools);
     expect(t.steps.map((s) => s.agent)).toEqual(['discovery', 'cloud']);
-    expect(() => createTask('x', 'o', [1, 2, 3].map((i) => ({ id: 'w' + i, tool: 'w' })), tools)).toThrow(/agente cloud pode alterar no máximo 2/);
+    expect(() => createTask('x', 'o', [1, 2, 3, 4, 5].map((i) => ({ id: 'w' + i, tool: 'w' })), tools)).toThrow(/agente cloud pode alterar no máximo 4/);
     expect(() => createTask('x', 'o', [{ id: 'a', tool: 'sem' }], tools)).toThrow(/desconhecida/);
   });
   it('ferramenta sem agente é recusada (falha fechada)', () => {

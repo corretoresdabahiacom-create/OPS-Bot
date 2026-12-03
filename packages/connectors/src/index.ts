@@ -6,6 +6,7 @@ export * from './llm';
 export * from './media';
 export * from './runner';
 export * from './browser';
+export * from './opscheck';
 export { MIGRATIONS } from './migrations.generated';
 
 export const SUPABASE_API = 'https://api.supabase.com';

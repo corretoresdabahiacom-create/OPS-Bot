@@ -1,0 +1,189 @@
+# Verificação do OPS Bot (vai para cada app). Três etapas isoladas:
+#  1) verify  — sem nenhum segredo: sintaxe, chaves expostas no site, build e testes do projeto.
+#  2) preview — só comandos do wrangler (com o token da Cloudflare): sobe uma VERSÃO DE PRÉVIA, sem tocar a produção.
+#  3) smoke   — sem segredo da Cloudflare: abre a prévia num navegador, procura erros e roda os testes gravados (tests/ops/*.json).
+name: ops-check
+run-name: ops-check ${{ inputs.job_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      job_id: { description: 'Tarefa do OPS Bot', required: true }
+      ref: { description: 'Branch verificada', required: true }
+      worker: { description: 'Nome do Worker', required: true }
+permissions:
+  contents: read
+concurrency:
+  group: ops-check-${{ inputs.job_id }}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Checar código (sintaxe, chaves expostas, build e testes)
+        run: |
+          mkdir -p /tmp/ck && npm i --prefix /tmp/ck acorn@8 >/dev/null 2>&1
+          cat > /tmp/ck/static.mjs <<'JS'
+          import { readdirSync, readFileSync, lstatSync, existsSync } from 'node:fs';
+          import { join, extname } from 'node:path';
+          import { createRequire } from 'node:module';
+          import { spawnSync } from 'node:child_process';
+          const acorn = createRequire('/tmp/ck/x.js')('acorn');
+          const problems = [];
+          const add = (sev, kind, file, msg, line) => problems.push({ sev, kind, file, msg: String(msg).slice(0, 300), ...(line ? { line } : {}) });
+          const walk = (d) => existsSync(d) ? readdirSync(d).flatMap((n) => { const p = join(d, n); const st = lstatSync(p); if (st.isSymbolicLink()) { add('erro', 'seguranca', p, 'Link simbólico na pasta do site: não é permitido (poderia expor arquivos da máquina).'); return []; } return st.isDirectory() ? (n === 'node_modules' || n.startsWith('.') ? [] : walk(p)) : [p]; }) : [];
+          const files = walk('public');
+          if (!existsSync('public/index.html')) add('erro', 'estrutura', 'public/index.html', 'Falta public/index.html (o site precisa dele).');
+          const parse = (code, file, base = 0) => { let first = null; for (const sourceType of ['module', 'script']) { try { acorn.parse(code, { ecmaVersion: 'latest', sourceType }); return; } catch (e) { first = first || e; } } add('erro', 'sintaxe', file, first.message, (first.loc ? first.loc.line : 0) + base); };
+          const SECRET = [/sb_secret_[A-Za-z0-9_-]{10,}/, /\bghp_[A-Za-z0-9]{30,}/, /github_pat_[A-Za-z0-9_]{30,}/, /sk-ant-[A-Za-z0-9_-]{20,}/, /\bsbp_[A-Za-z0-9]{20,}/, /\bgsk_[A-Za-z0-9]{20,}/, /\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}/, /\bhf_[A-Za-z0-9]{30,}/];
+          const serviceRole = (s) => { for (const m of s.matchAll(/eyJ[A-Za-z0-9_-]+\.(eyJ[A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+/g)) { try { if (JSON.parse(Buffer.from(m[1], 'base64url').toString()).role === 'service_role') return true; } catch {} } return false; };
+          for (const f of files) {
+            const ext = extname(f).toLowerCase();
+            if (!['.js', '.mjs', '.html', '.htm', '.css', '.json', '.txt', '.svg', '.map', '.webmanifest'].includes(ext)) continue;
+            const t = readFileSync(f, 'utf8');
+            if (SECRET.some((r) => r.test(t)) || serviceRole(t)) add('erro', 'segredo', f, 'Chave secreta no código público do site: qualquer visitante a veria. Remova e use os secrets.');
+            if (/AIza[0-9A-Za-z_-]{35}/.test(t)) add('aviso', 'segredo', f, 'Chave do Google no site: confira se é uma chave pública restrita (ex.: Maps) e não a do Gemini.');
+            if ((ext === '.js' || ext === '.mjs') && !/\.min\.js$/.test(f)) parse(t, f);
+            if (ext === '.html' || ext === '.htm') for (const m of t.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/gi)) { if (/type=["']?(application\/(ld\+)?json|importmap|text\/template)/i.test(m[1])) continue; parse(m[2], f, t.slice(0, m.index).split('\n').length - 1); }
+          }
+          if (existsSync('package.json')) {
+            let pkg = {}; try { pkg = JSON.parse(readFileSync('package.json', 'utf8')); } catch { add('erro', 'estrutura', 'package.json', 'package.json inválido.'); }
+            const s = pkg.scripts || {}; const tail = (r) => ((r.stdout || '') + (r.stderr || '')).split('\n').slice(-25).join('\n');
+            const test = s.test && !/no test specified/.test(s.test);
+            if (s.build || test) {
+              const run = (args) => spawnSync('npm', args, { encoding: 'utf8', timeout: 300000 });
+              const i = run(['install', '--ignore-scripts', '--no-audit', '--no-fund']);
+              if (i.status !== 0) add('erro', 'dependencias', 'package.json', tail(i));
+              else { if (s.build) { const r = run(['run', 'build']); if (r.status !== 0) add('erro', 'build', 'package.json', tail(r)); } if (test) { const r = run(['test']); if (r.status !== 0) add('erro', 'testes', 'package.json', tail(r)); } }
+            }
+          }
+          console.log('::UOB-STATIC::' + JSON.stringify({ files: files.length, problems: problems.slice(0, 30) }));
+          process.exit(problems.some((p) => p.sev === 'erro') ? 1 : 0);
+          JS
+          node /tmp/ck/static.mjs
+
+  preview:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      url: ${{ steps.up.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Subir versão de prévia (a produção não muda)
+        id: up
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER: ${{ inputs.worker }}
+        run: |
+          set -euo pipefail
+          case "$WORKER" in ''|*[!a-z0-9-]*) echo "Nome de Worker inválido"; exit 2;; esac
+          # Só os arquivos públicos saem do repositório; o wrangler roda fora dele (nada do repo, como .npmrc ou scripts, chega perto do token).
+          [ -f src/public/index.html ] || { echo "Falta public/index.html"; exit 1; }
+          mkdir -p /tmp/site && cp -RP src/public /tmp/site/public && rm -rf src
+          # links simbólicos poderiam apontar para arquivos da máquina (ex.: variáveis com o token): são descartados
+          find /tmp/site/public -type l -delete
+          cd /tmp/site
+          printf 'name = "%s"\ncompatibility_date = "2025-01-01"\nworkers_dev = true\npreview_urls = true\n\n[assets]\ndirectory = "./public"\n\n[observability]\nenabled = true\n' "$WORKER" > wrangler.toml
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER/settings")
+          if [ "$code" = 404 ]; then
+            # Worker novo: publica só uma página "Em construção"; o app de verdade fica na prévia até ser aprovado.
+            mkdir -p /tmp/ph/public && printf '<!doctype html><meta charset="utf-8"><title>Em construção</title><h1>Em construção</h1>' > /tmp/ph/public/index.html
+            cp wrangler.toml /tmp/ph/wrangler.toml
+            (cd /tmp/ph && npx --yes wrangler@4 deploy)
+          fi
+          out=$(npx --yes wrangler@4 versions upload --preview-alias ops-preview 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          url=$(printf '%s' "$out" | grep -oE "https://ops-preview-$WORKER\.[a-z0-9-]+\.workers\.dev" | head -1 || true)
+          [ -n "$url" ] || url=$(printf '%s' "$out" | grep -oE "https://[a-z0-9-]+-$WORKER\.[a-z0-9-]+\.workers\.dev" | head -1 || true)
+          [ -n "$url" ] || { echo "Não achei o endereço da prévia na saída do wrangler."; exit 1; }
+          echo "::UOB-PREVIEW::$url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    needs: preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Instalar navegador
+        run: |
+          mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i playwright@1.49.1 >/dev/null
+          npx playwright install --with-deps chromium >/dev/null
+      - name: Abrir a prévia e rodar os testes gravados
+        env:
+          URL: ${{ needs.preview.outputs.url }}
+          OPS_TEST_EMAIL: ${{ secrets.OPS_TEST_EMAIL }}
+          OPS_TEST_PASSWORD: ${{ secrets.OPS_TEST_PASSWORD }}
+        run: |
+          cat > /tmp/pw/smoke.mjs <<'JS'
+          import { chromium } from 'playwright';
+          import { readdirSync, readFileSync, existsSync, lstatSync } from 'node:fs';
+          const base = process.env.URL; const ws = process.env.GITHUB_WORKSPACE || '.'; const host = new URL(base).hostname;
+          const out = { url: base, ok: true, errors: [], title: '', tests: [] };
+          const browser = await chromium.launch();
+          const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block', acceptDownloads: false });
+          let errs = [];
+          const watch = (pg) => {
+            pg.on('console', (m) => { if (m.type() === 'error') errs.push('console: ' + m.text().slice(0, 300)); });
+            pg.on('pageerror', (e) => errs.push('erro de JavaScript: ' + String(e.message).slice(0, 300)));
+            pg.on('response', (r) => { try { const u = new URL(r.url()); if (u.hostname === host && r.status() >= 400 && !u.pathname.endsWith('/favicon.ico')) errs.push('HTTP ' + r.status() + ' em ' + u.pathname); } catch {} });
+          };
+          const page = await ctx.newPage(); watch(page); page.setDefaultTimeout(15000);
+          let loaded = false;
+          for (let i = 0; i < 6 && !loaded; i++) { try { const r = await page.goto(base, { waitUntil: 'load' }); loaded = !!r && r.status() < 400; } catch {} if (!loaded) await page.waitForTimeout(5000); }
+          if (!loaded) errs.push('A prévia não abriu (o endereço não respondeu).');
+          await page.waitForTimeout(1500);
+          out.title = await page.title().catch(() => '');
+          const b = await page.screenshot({ type: 'jpeg', quality: 45 }).catch(() => null);
+          if (b && b.length < 150000) console.log('::UOB-SHOT::previa::' + b.toString('base64'));
+          out.errors = [...new Set(errs)].slice(0, 20);
+          const fill = (v) => String(v ?? '').replace(/\{\{env:(OPS_TEST_EMAIL|OPS_TEST_PASSWORD)\}\}/g, (_, k) => process.env[k] || '');
+          const dir = ws + '/tests/ops';
+          if (existsSync(dir)) for (const f of readdirSync(dir).filter((x) => x.endsWith('.json') && lstatSync(dir + '/' + x).isFile()).sort().slice(0, 10)) {
+            const t = { name: f, ok: true, error: '' }; errs = [];
+            try {
+              let spec; try { spec = JSON.parse(readFileSync(dir + '/' + f, 'utf8')); } catch { throw new Error('arquivo de teste não é JSON válido'); } const steps = (Array.isArray(spec) ? spec : spec.steps || []).slice(0, 30);
+              const p = await ctx.newPage(); watch(p); p.setDefaultTimeout(10000);
+              for (const [i, a] of steps.entries()) {
+                const where = 'passo ' + (i + 1) + ' (' + a.do + ')';
+                if (a.do === 'goto') { const u = new URL(String(a.path || '/'), base); if (u.hostname !== host) throw new Error(where + ': só endereços da prévia'); await p.goto(u.href, { waitUntil: 'load' }); }
+                else if (a.do === 'click') await (a.selector ? p.locator(String(a.selector)).first() : p.getByText(String(a.text), { exact: false }).first()).click();
+                else if (a.do === 'fill') { const el = p.locator(String(a.selector)).first(); const raw = String(a.value ?? ''); if (((await el.getAttribute('type')) || '') === 'password' && raw !== '{{env:OPS_TEST_PASSWORD}}') throw new Error(where + ': senha só pelo secret OPS_TEST_PASSWORD'); await el.fill(fill(raw)); }
+                else if (a.do === 'press') await p.keyboard.press(String(a.key));
+                else if (a.do === 'expect_text' || a.do === 'wait_text') await p.getByText(String(a.text), { exact: false }).first().waitFor();
+                else if (a.do === 'reload') await p.reload({ waitUntil: 'load' });
+                else if (a.do === 'expect_no_errors') { if (errs.length) throw new Error(where + ': ' + errs[0]); }
+                else throw new Error(where + ': ação desconhecida');
+              }
+              if (errs.length) throw new Error(errs[0]);
+              await p.close();
+            } catch (e) { t.ok = false; t.error = String((e && e.message) || e).split('\n')[0].slice(0, 300); }
+            out.tests.push(t);
+          }
+          out.ok = loaded && out.errors.length === 0 && out.tests.every((t) => t.ok);
+          console.log('::UOB-SMOKE::' + JSON.stringify(out));
+          await browser.close();
+          process.exit(out.ok ? 0 : 4);
+          JS
+          node /tmp/pw/smoke.mjs

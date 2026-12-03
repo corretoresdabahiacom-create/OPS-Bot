@@ -8,10 +8,10 @@ export const AGENTS: AgentDef[] = [
   { id: 'developer', label: 'Developer', role: 'Cria branches, grava arquivos e abre Pull Requests.', tools: ['github.repo.create', 'project.scaffold', 'github.branch.create', 'github.file.put', 'github.pr.open'], maxMutating: 8 },
   { id: 'github', label: 'GitHub', role: 'Configura integrações do repositório (runner, navegador).', tools: ['github.runner.install'], maxMutating: 2 },
   { id: 'database', label: 'Database', role: 'Aplica migrations versionadas.', tools: ['supabase.project.create', 'supabase.schema.apply', 'supabase.migrations.apply', 'supabase.auth.urls'], maxMutating: 4 },
-  { id: 'cloud', label: 'Cloud', role: 'Publica na Cloudflare e ajusta DNS (com aprovação).', tools: ['github.deploy', 'project.deploy', 'cloudflare.dns.upsert'], maxMutating: 2 },
+  { id: 'cloud', label: 'Cloud', role: 'Publica na Cloudflare e ajusta DNS (com aprovação).', tools: ['github.deploy', 'project.deploy', 'project.pipeline', 'site.promote', 'cloudflare.dns.upsert'], maxMutating: 4 },
   { id: 'secrets', label: 'Chaves', role: 'Leva as chaves do Supabase para os secrets do GitHub e do Worker, sem passar por arquivo ou chat (com aprovação).', tools: ['project.secrets.sync', 'cloudflare.worker.secrets.sync'], maxMutating: 2 },
   { id: 'registry', label: 'Registro', role: 'Anota o app no Registro de Apps (só dados públicos, nunca segredos).', tools: ['app.registry.upsert'], maxMutating: 1 },
-  { id: 'qa', label: 'QA', role: 'Roda testes, build e leitura de páginas em ambiente isolado.', tools: ['runner.run', 'browser.read'], maxMutating: 6 },
+  { id: 'qa', label: 'QA', role: 'Verifica antes de publicar (código, prévia e navegador), roda testes e build em ambiente isolado.', tools: ['runner.run', 'browser.read', 'site.check'], maxMutating: 6 },
   { id: 'browser', label: 'Browser', role: 'Age em páginas (cliques e formulários) em domínios autorizados.', tools: ['browser.act'], maxMutating: 3 },
   { id: 'local', label: 'Local Execution', role: 'Pede ao executor local (PowerShell) comandos da allowlist.', tools: [], providers: ['local'], maxMutating: 4 },
   // Papéis consultivos: não executam ferramentas.
