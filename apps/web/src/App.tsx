@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Tasks } from './Chat';
+import { Chat, Tasks } from './Chat';
+import { api } from './api';
 import { Apps } from './Apps';
 import { Approvals, Card, Dashboard, Settings, Sovereign, STATE_COLOR, useOverview } from './Admin';
 import { sb } from './supabase';
@@ -13,24 +14,35 @@ const PHASES: [string, string, 'done' | 'partial' | 'todo'][] = [
   ['6', 'Execution Engine', 'partial'], ['7', 'Runners isolados (LEA: pendente)', 'partial'], ['8', 'Orquestrador (chat)', 'partial'],
   ['9', 'Navegador autônomo', 'partial'], ['10', 'Dashboard e chat', 'partial'], ['11', 'Auditoria final e produção', 'partial'],
 ];
-type Tab = 'dash' | 'apps' | 'tasks' | 'approvals' | 'lea' | 'audit' | 'sovereign' | 'settings';
-const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
+type Tab = 'dash' | 'chat' | 'apps' | 'tasks' | 'approvals' | 'lea' | 'audit' | 'sovereign' | 'settings';
+const NAV: [Tab, string, string][] = [['dash', 'Dashboard', '◈'], ['chat', 'Chat', '✦'], ['apps', 'Meus Apps', '▦'], ['tasks', 'Tarefas', '☰'], ['approvals', 'Aprovações', '✓'], ['lea', 'Executor Local', '❯_'], ['audit', 'Auditoria', '⛓'], ['sovereign', 'Controle Soberano', '■'], ['settings', 'Configurações', '⚙']];
 
 export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => void }) {
-  const [tab, setTab] = useState<Tab>('apps');
+  const [tab, setTab] = useState<Tab>('apps'); const [menu, setMenu] = useState(true);
+  const [apps, setApps] = useState<{ id: string; name: string; status: string }[]>([]); const [chatApp, setChatApp] = useState('');
+  useEffect(() => { void api<{ id: string; name: string; status: string }[]>('/api/apps').then(setApps).catch(() => undefined); }, [tab]);
+  const openChat = (id: string) => { setChatApp(id); setTab('chat'); };
+  const curApp = apps.find((a) => a.id === chatApp);
   const { d } = useOverview(45000);
   const state = d?.state ?? 'ACTIVE';
   const waiting = d?.approvals.length ?? 0;
   const badge = (id: Tab) => id === 'approvals' && waiting > 0 ? <span className="ml-auto text-[10px] bg-warn text-void rounded px-1.5">{waiting}</span> : null;
   return (
     <div className="min-h-screen grid-bg scan flex">
-      <aside className="w-64 shrink-0 border-r border-neon/10 bg-void/80 backdrop-blur p-5 hidden md:flex flex-col gap-1" aria-label="Navegação">
-        <div className="mb-8"><div className="font-display text-xl font-black tracking-widest text-neon glow">UNIVERSAL</div><div className="font-display text-xs tracking-[.5em] text-plasma">OPS · BOT</div></div>
-        {NAV.map(([id, label, icon]) => (
+      <aside className="w-64 shrink-0 border-r border-neon/10 bg-void/80 backdrop-blur p-5 hidden md:flex flex-col gap-1 h-screen sticky top-0" aria-label="Navegação">
+        <div className="mb-5"><div className="font-display text-xl font-black tracking-widest text-neon glow">UNIVERSAL</div><div className="font-display text-xs tracking-[.5em] text-plasma">OPS · BOT</div></div>
+        <button onClick={() => setMenu(!menu)} aria-expanded={menu} className="text-left px-3 py-2.5 rounded-lg font-mono text-sm flex items-center gap-3 text-slate-200 border border-white/10 hover:border-neon/40"><span className="w-5 text-center" aria-hidden>☰</span>Menu<span className="ml-auto text-slate-500">{menu ? '▴' : '▾'}</span></button>
+        {menu && <div className="flex flex-col gap-1 pl-1">{NAV.map(([id, label, icon]) => (
           <button key={id} onClick={() => setTab(id)} aria-current={tab === id} className={`text-left px-3 py-2.5 rounded-lg font-mono text-sm flex items-center gap-3 transition ${tab === id ? 'bg-neon/10 text-neon border border-neon/30 shadow-[0_0_20px_-5px_#22e4ff]' : 'text-slate-400 hover:text-neon hover:bg-white/5 border border-transparent'}`}>
             <span className="w-5 text-center" aria-hidden>{icon}</span>{label}{badge(id)}
-          </button>))}
-        <div className="mt-auto glass rounded-xl p-3 font-mono text-xs">
+          </button>))}</div>}
+        <div className="mt-4 flex items-center justify-between font-mono text-[11px] text-slate-500 tracking-widest px-1"><span>PROJETOS</span><button onClick={() => setTab('apps')} title="Adicionar App" className="text-neon hover:text-acid text-sm">＋</button></div>
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5 pr-1">
+          <button onClick={() => openChat('')} className={`text-left px-3 py-2 rounded-lg font-mono text-xs truncate ${tab === 'chat' && !chatApp ? 'bg-neon/10 text-neon' : 'text-slate-400 hover:bg-white/5 hover:text-neon'}`}>✦ Chat geral</button>
+          {apps.map((a) => <button key={a.id} onClick={() => openChat(a.id)} title={a.name} className={`text-left px-3 py-2 rounded-lg font-mono text-xs truncate ${tab === 'chat' && chatApp === a.id ? 'bg-neon/10 text-neon' : 'text-slate-300 hover:bg-white/5 hover:text-neon'}`}>▦ {a.name}</button>)}
+          {!apps.length && <div className="px-3 py-2 font-mono text-[11px] text-slate-500">Nenhum projeto ainda. Clique em ＋.</div>}
+        </div>
+        <div className="mt-3 glass rounded-xl p-3 font-mono text-xs">
           <div className="text-slate-500">SISTEMA</div>
           <div className={`flex items-center gap-2 mt-1 ${STATE_COLOR[state]}`}><span className="w-2 h-2 rounded-full bg-current pulse" />{state}</div>
           <button onClick={onSignOut} className="mt-3 w-full text-[11px] text-slate-500 hover:text-alert">Sair</button>
@@ -45,6 +57,14 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
         {state !== 'ACTIVE' && <div role="alert" className="mb-5 rounded-xl border border-alert/50 bg-alert/10 p-3 font-mono text-xs text-alert">Sistema {state}: o bot não aceita tarefas nem usa credenciais. Reative em Controle Soberano.</div>}
         <header className="mb-6"><h1 className="font-mono text-xs text-plasma tracking-widest">// {NAV.find((n) => n[0] === tab)![1].toUpperCase()}</h1></header>
         {tab === 'dash' && <Dashboard phases={PHASES} />}
+        {tab === 'chat' && <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+            <select aria-label="Projeto do chat" value={chatApp} onChange={(e) => setChatApp(e.target.value)} className="md:hidden bg-black/40 border border-white/10 rounded-lg px-3 py-2 text-slate-200"><option value="">Chat geral</option>{apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+            <h2 className="font-display text-sm tracking-[.2em] text-neon">{curApp ? curApp.name.toUpperCase() : 'CHAT GERAL'}</h2>
+            <span className="text-slate-500">{curApp ? 'O bot só enxerga este projeto e pede sua aprovação a cada etapa.' : 'Sem projeto: para criar ou mexer num app, escolha o projeto na lista.'}</span>
+          </div>
+          <Chat key={chatApp || 'geral'} appId={chatApp || undefined} />
+        </div>}
         {tab === 'apps' && <Apps />}
         {tab === 'tasks' && <Tasks />}
         {tab === 'approvals' && <Approvals />}

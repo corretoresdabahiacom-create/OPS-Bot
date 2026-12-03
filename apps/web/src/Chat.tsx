@@ -59,12 +59,15 @@ export function TaskCard({ initial, onChange }: { initial: TaskView; onChange?: 
 interface Msg { role: 'user' | 'assistant'; content: string; task?: TaskView }
 const SUGGEST = ['Quais projetos Supabase eu tenho e quantas vagas sobram?', 'Mostre o estado das migrations do meu projeto Supabase', 'Me dê o endereço do projeto na Cloudflare', 'Publique a versão atual do bot', 'Abra https://example.com e me diga o título da página'];
 
+/** Conversa de cada projeto guardada enquanto a página está aberta, para trocar de projeto sem perder o que foi dito. */
+const MEM = new Map<string, Msg[]>();
 export function Chat({ appId }: { appId?: string } = {}) {
   const [conns, setConns] = useState<ProviderConnection[] | null>(null);
-  const [key, setKey] = useState(''); const [msgs, setMsgs] = useState<Msg[]>([]); const [text, setText] = useState('');
+  const [key, setKey] = useState(''); const [msgs, setMsgs] = useState<Msg[]>(() => MEM.get(appId ?? '') ?? []); const [text, setText] = useState('');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const end = useRef<HTMLDivElement>(null);
   const load = useCallback(() => api<ProviderConnection[]>('/api/connections').then(setConns).catch((e) => setErr((e as Error).message)), []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { MEM.set(appId ?? '', msgs); }, [msgs, appId]);
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs, busy]);
   const has = conns?.some((c) => c.provider === 'anthropic' && c.status === 'active');
 
