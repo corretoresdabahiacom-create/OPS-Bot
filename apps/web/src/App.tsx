@@ -74,7 +74,7 @@ export function Console({ orgId, onSignOut }: { orgId: string; onSignOut: () => 
             <h2 className="font-display text-sm tracking-[.2em] text-neon">{curApp ? curApp.name.toUpperCase() : 'CHAT GERAL'}</h2>
             <span className="text-slate-500">{curApp ? 'O bot só enxerga este projeto e pede sua aprovação a cada etapa.' : 'Sem projeto: para criar ou mexer num app, escolha o projeto na lista.'}</span>
           </div>
-          <Chat key={`${chatApp || 'geral'}|${fixText}`} appId={chatApp || undefined} draft={fixText || undefined} />
+          <Chat key={`${chatApp || 'geral'}|${fixText}`} appId={chatApp || undefined} draft={fixText || undefined} full />
         </div>}
         {tab === 'apps' && <Apps />}
         {tab === 'tasks' && <Tasks />}

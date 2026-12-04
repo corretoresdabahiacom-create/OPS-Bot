@@ -78,7 +78,7 @@ function MediaView({ kind, id }: { kind: string; id: string }) {
 }
 const MARK = /\[\[midia:(image|video):([0-9a-f-]{36})\]\]/g;
 const Content = ({ text }: { text: string }) => { const parts: React.ReactNode[] = []; let last = 0; for (const mm of text.matchAll(MARK)) { parts.push(text.slice(last, mm.index)); parts.push(<MediaView key={mm[2]} kind={mm[1]!} id={mm[2]!} />); last = (mm.index ?? 0) + mm[0].length; } parts.push(text.slice(last)); return <>{parts}</>; };
-export function Chat({ appId, draft }: { appId?: string; draft?: string } = {}) {
+export function Chat({ appId, draft, full }: { appId?: string; draft?: string; full?: boolean } = {}) {
   const [conns, setConns] = useState<ProviderConnection[] | null>(null);
   const [key, setKey] = useState(''); const [msgs, setMsgs] = useState<Msg[]>(() => MEM.get(appId ?? '') ?? []); const [text, setText] = useState(draft ?? '');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const end = useRef<HTMLDivElement>(null);
@@ -116,7 +116,7 @@ export function Chat({ appId, draft }: { appId?: string; draft?: string } = {}) 
     </section>);
 
   return (
-    <div className={`flex flex-col gap-4 ${appId ? '' : 'max-w-3xl'}`}>
+    <div className={`flex flex-col gap-4 ${appId ? '' : 'max-w-3xl'} ${full ? 'min-h-[calc(100dvh-13rem)]' : ''}`}>
       {msgs.length > 0 && life.daysLeft !== null && life.daysLeft <= 1 && <div role="alert" className="rounded-xl border border-warn/60 bg-warn/10 p-3 font-mono text-xs text-warn flex flex-wrap items-center gap-3">⚠ Último dia: esta conversa será apagada {life.expiresAt ? `em ${new Date(life.expiresAt).toLocaleString('pt-BR')}` : 'em breve'}. Baixe uma cópia para guardar.<button onClick={baixar} className="px-3 py-1.5 rounded-lg border border-warn/60 hover:bg-warn/20">⭳ Baixar conversa</button></div>}
       {msgs.length > 0 && !(life.daysLeft !== null && life.daysLeft <= 1) && <div className="flex justify-end gap-3 font-mono text-[11px] text-slate-500"><span>Guardada por 30 dias{life.daysLeft !== null ? ` · faltam ${life.daysLeft} dia(s)` : ''}</span><button onClick={baixar} className="text-plasma hover:underline">⭳ Baixar</button></div>}
       {!msgs.length && !appId && <div className="glass rounded-2xl p-5 space-y-3 font-mono text-xs"><p className="text-slate-400">Diga o que quer em português. Leituras o bot faz sozinho; qualquer alteração aparece aqui com o botão <span className="text-acid">Aprovar</span>.</p>
@@ -130,7 +130,7 @@ export function Chat({ appId, draft }: { appId?: string; draft?: string } = {}) 
       {busy && <div role="status" className="font-mono text-xs text-neon animate-pulse">pensando…</div>}
       {err && <div className="font-mono text-xs text-red-400">{err}</div>}
       <div ref={end} />
-      <form onSubmit={(e) => { e.preventDefault(); send(text); }} className="sticky bottom-0 flex gap-2 bg-void/80 backdrop-blur py-2">
+      <form onSubmit={(e) => { e.preventDefault(); send(text); }} className="sticky bottom-0 z-30 mt-auto -mx-2 px-2 py-3 flex gap-2 bg-void/95 backdrop-blur border-t border-neon/20 rounded-t-xl shadow-[0_-8px_24px_-12px_rgba(0,0,0,.6)]">
         <label className="grid place-items-center px-3 rounded-xl border border-white/10 text-slate-400 cursor-pointer hover:border-neon/40" title="Anexar arquivo de texto (até 40 KB)"><span aria-hidden>📎</span><span className="sr-only">Anexar arquivo</span><input type="file" multiple className="hidden" onChange={(e) => void pick(e.target.files)} /></label>
         <input aria-label="Mensagem" value={text} onChange={(e) => setText(e.target.value)} placeholder={appId ? 'Fale só deste app: publicar, ajustar o banco, ver o status…' : 'Ex.: crie uma branch feat/login no repositório e abra um PR'} className="flex-1 bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm focus:border-neon/50 outline-none" />
         <button disabled={busy || !text.trim()} className="px-5 rounded-xl bg-neon/15 border border-neon/40 text-neon disabled:opacity-40">Enviar</button>
