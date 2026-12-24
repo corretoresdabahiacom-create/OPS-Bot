@@ -2,6 +2,9 @@
 
 Datas no formato AAAA-MM-DD. Detalhes em `git log`.
 
+## Segurança: teste de invasão (24/12)
+- **Crítico, corrigido:** qualquer conta nova podia criar a própria organização, virar "owner" e usar a API do bot inteira. O Worker agora aceita só a organização do dono (`config:ownerorg` no KV; para zerar, apague essa chave no painel da Cloudflare) e a migration `0006_single_owner` impede uma segunda organização no banco.
+
 ## 2026-12-03
 - **As 11 diferenças (docs/ROADMAP_11.md), todas implementadas:**
   - Prévia antes da produção + checar e corrigir (1+4): `project.pipeline` grava `deploy.yml` (só publica com `public/index.html`) e `ops-check.yml`; `site.check` roda 3 etapas isoladas (código sem segredos → versão de prévia na Cloudflare, sem mexer na produção → navegador na prévia com testes gravados) e corrige até 2 vezes pela IA na própria branch; `site.promote` junta na branch padrão e confirma o deploy do commit exato.

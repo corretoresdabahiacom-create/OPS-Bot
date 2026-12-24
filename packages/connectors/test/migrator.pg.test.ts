@@ -25,7 +25,7 @@ describe.skipIf(!PG)('migrator em Postgres real', () => {
     const exec = mkExec(fresh('uob_t1'));
     expect((await migrationStatus(exec, MIGRATIONS)).every((s) => s.state === 'pending')).toBe(true);
     const r1 = await apply(exec, MIGRATIONS);
-    expect(r1.done.map((d) => d.action)).toEqual(['applied', 'applied', 'applied', 'applied', 'applied']);
+    expect(r1.done.map((d) => d.action)).toEqual(['applied', 'applied', 'applied', 'applied', 'applied', 'applied']);
     const r2 = await apply(exec, MIGRATIONS);
     expect(r2.done).toEqual([]);
     expect(r2.status.every((s) => s.state === 'applied')).toBe(true);
@@ -34,9 +34,9 @@ describe.skipIf(!PG)('migrator em Postgres real', () => {
     const db = fresh('uob_t2');
     for (const m of MIGRATIONS.slice(0, 2)) psql(db, m.sql);
     const exec = mkExec(db);
-    expect((await migrationStatus(exec, MIGRATIONS)).map((s) => s.state)).toEqual(['adopted', 'adopted', 'pending', 'pending', 'pending']);
+    expect((await migrationStatus(exec, MIGRATIONS)).map((s) => s.state)).toEqual(['adopted', 'adopted', 'pending', 'pending', 'pending', 'pending']);
     const r = await apply(exec, MIGRATIONS);
-    expect(r.done.map((d) => d.action)).toEqual(['adopted', 'adopted', 'applied', 'applied', 'applied']);
+    expect(r.done.map((d) => d.action)).toEqual(['adopted', 'adopted', 'applied', 'applied', 'applied', 'applied']);
   });
   it('detecta divergência e recusa aplicar', async () => {
     const db = fresh('uob_t3'); const exec = mkExec(db);
@@ -66,6 +66,15 @@ describe.skipIf(!PG)('auditoria encadeada no banco (0004)', () => {
     psql(db, `insert into auth.users values ('${U1}'),('${U2}'); insert into public.organizations(id,name,owner_id) values ('${ORG}','t','${U1}'); insert into public.memberships(org_id,user_id,role) values ('${ORG}','${U1}','owner')`);
     return db;
   };
+  it('single-owner (0006): conta estranha não cria organização nem troca a chave do substituto', async () => {
+    const db = await setup('uob_a0');
+    const X = '66666666-6666-6666-6666-666666666666'; psql(db, `insert into auth.users values ('${X}')`);
+    expect(() => as(db, X, 'aal2', "select public.create_organization('invasor')")).toThrow();
+    psql(db, `insert into public.organizations(name,owner_id,created_at) values ('antiga-invasora','${X}', now() + interval '1 day')`);
+    psql(db, `insert into public.memberships(org_id,user_id,role) select id,'${X}','owner' from public.organizations where owner_id='${X}'`);
+    expect(() => as(db, X, 'aal2', "select public.sov_provision(repeat('a',64))")).toThrow();
+    expect(as(db, U1, 'aal2', "select public.sov_provision(repeat('b',64))").trim()).toBe('t');
+  });
   it('encadeia, verifica e detecta adulteração', async () => {
     const db = await setup('uob_a1');
     for (const a of ['um', 'dois', 'tres']) as(db, U1, 'aal2', `select public.audit_append('${ORG}','${a}','r','ok','test')`);

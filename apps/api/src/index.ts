@@ -62,9 +62,14 @@ async function requireOwner(req: Request, env: Env, fetcher: typeof fetch): Prom
   const u = await fetcher(`${env.SUPABASE_URL}/auth/v1/user`, { headers: h }); // valida assinatura e expiração
   if (!u.ok) throw new HttpError(401, 'Sessão inválida ou expirada.');
   if (jwtPayload(tok).aal !== 'aal2') throw new HttpError(403, 'MFA (aal2) obrigatório.');
-  const m = await fetcher(`${env.SUPABASE_URL}/rest/v1/memberships?select=org_id,role&role=eq.owner&limit=1`, { headers: h });
+  // Bot de um dono só: no banco, qualquer conta nova vira "owner" da PRÓPRIA organização. Só vale a organização fixada.
+  // Instalação existente: vem da tarefa mais antiga (quem não é o dono nunca criou uma). Instalação nova: o 1º login fixa.
+  const saved = await env.VAULT.get('config:ownerorg');
+  const pinned = saved ?? (await readAll<Task>(env, 'task:', 120)).filter((t) => t.orgId && t.orgId !== 'org').sort((a, b) => a.createdAt - b.createdAt)[0]?.orgId;
+  const m = await fetcher(`${env.SUPABASE_URL}/rest/v1/memberships?select=org_id,role&role=eq.owner&limit=1${pinned ? `&org_id=eq.${encodeURIComponent(pinned)}` : ''}`, { headers: h });
   const rows = m.ok ? ((await m.json()) as { org_id?: string }[]) : [];
   if (!rows.length) throw new HttpError(403, 'Somente o proprietário.');
+  if (!saved && rows[0]!.org_id) await env.VAULT.put('config:ownerorg', rows[0]!.org_id);
   return { token: tok, orgId: rows[0]!.org_id ?? null };
 }
 /** Registra no log encadeado do banco (hash calculado pelo Postgres). Falha de auditoria não derruba a ação, mas é sinalizada no log do Worker. */

@@ -14,6 +14,7 @@ const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(9)));
 const OWNER = `h.${btoa(JSON.stringify({ aal: 'aal2' })).replace(/=+$/, '')}.s`;
 const GH_TOKEN = 'ghp_' + 'z'.repeat(36);
 
+const intruder = `h.${btoa(JSON.stringify({ aal: 'aal2', sub: 'x' })).replace(/=+$/, '')}.s`;
 const mint = (iat?: number) => `h.${btoa(JSON.stringify({ aal: 'aal2', ...(iat ? { iat } : {}) })).replace(/=+$/, '')}.s`;
 function world(opts: { legacy?: boolean } = {}) {
   __resetLlmState(); const kv = memKV(); let tok = OWNER; const logouts: string[] = []; let claudeCredit = false; const pushCalls: string[] = []; const sbCreated: { name: string; organization_slug?: string; organization_id?: string; region?: string; region_selection?: { type: string; code: string }; db_pass: string }[] = []; let sbProjects: { id: string; name: string; region: string; status: string; organization_id: string }[] = []; const prov: Record<string, string> = {}; const models: Record<string, string[]> = {}; const provCalls: string[] = []; let aiMode = 'off'; const mediaCalls: string[] = []; let mediaMode = 'ok';
@@ -49,7 +50,10 @@ function world(opts: { legacy?: boolean } = {}) {
     if (url === 'https://api.supabase.com/v1/projects') return new Response(JSON.stringify(sbProjects));
     if (url.startsWith('https://auth.test/auth/v1/logout')) { logouts.push(url); return new Response(null, { status: 204 }); }
     if (url.startsWith('https://auth.test/auth/v1/user')) return new Response('{}');
-    if (url.startsWith('https://auth.test/rest/v1/memberships')) return new Response(JSON.stringify([{ role: 'owner', org_id: 'org1' }]));
+    if (url.startsWith('https://auth.test/rest/v1/memberships')) { // como o RLS: cada conta só enxerga a própria organização
+      const mine = String((init?.headers as Record<string, string>).authorization).includes(intruder) ? 'org-invasor' : 'org1';
+      const want = new URL(url).searchParams.get('org_id'); return new Response(JSON.stringify(!want || want === `eq.${mine}` ? [{ role: 'owner', org_id: mine }] : []));
+    }
     if (url.includes('/rpc/audit_append')) { audits.push(JSON.parse(String(init?.body)).p_action); return new Response('1'); }
     if (url.includes('/git/ref/heads/')) { const n = url.split('/git/ref/')[1]!; return refs.has(`refs/${n}`) ? new Response(JSON.stringify({ object: { sha: 'abc' } })) : new Response('{}', { status: 404 }); }
     if (url.endsWith('/git/refs') && method === 'POST') { calls.push('create-ref'); const r = JSON.parse(String(init!.body)).ref as string; if (refs.has(r)) return new Response('{}', { status: 422 }); refs.add(r); return new Response('{}', { status: 201 }); }
@@ -1336,5 +1340,21 @@ describe('Fase 6/8: admissão de tarefas e painel de agentes', () => {
     expect(a.agents.find((x) => x.id === 'developer')).toMatchObject({ tools: expect.arrayContaining(['github.branch.create']), steps: 1 });
     expect(a.agents.map((x) => x.id)).toEqual(expect.arrayContaining(['discovery', 'database', 'cloud', 'qa', 'browser', 'local', 'auditor']));
     expect((await w.handleRaw(new Request('https://x/api/agents'))).status).toBe(401);
+  });
+});
+
+describe('invasão: conta nova que virou "owner" da própria organização', () => {
+  const as = (env: Env, f: typeof fetch, tok: string, path: string) => handle(new Request(`https://x${path}`, { headers: { authorization: `Bearer ${tok}` } }), env, f);
+  it('é barrada depois que o dono entra', async () => {
+    const w = world();
+    expect((await as(w.env, w.f, OWNER, '/api/connections')).status).toBe(200);
+    expect((await as(w.env, w.f, intruder, '/api/connections')).status).toBe(403);
+  });
+  it('é barrada mesmo chegando primeiro, se já há tarefas do dono', async () => {
+    const w = world();
+    await w.env.VAULT.put('task:t1', JSON.stringify({ id: 't1', orgId: 'org1', createdAt: 1, updatedAt: 1, steps: [], pendingAudit: [], state: 'done', title: 't' }));
+    await w.env.VAULT.put('idx:task:', JSON.stringify(['task:t1']));
+    expect((await as(w.env, w.f, intruder, '/api/connections')).status).toBe(403);
+    expect((await as(w.env, w.f, OWNER, '/api/connections')).status).toBe(200);
   });
 });
